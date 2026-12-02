@@ -589,6 +589,10 @@ impl LiveSession {
         let mut g = self.lock();
         let from = g.state.stage;
         transition(from, to, actor)?;
+        // Accepting a revision mid-build re-pins the plan without leaving the build, so a
+        // milestone waiting for review stays approvable.
+        let revising =
+            to == Stage::Approved && from == Stage::Implementing && g.state.plan_revision_pending;
         if to == Stage::Approved
             && plan_sha.is_some_and(|sha| {
                 g.docs.get(&DocKind::Plan).map(|doc| doc.sha.as_str()) != Some(sha)
@@ -651,15 +655,23 @@ impl LiveSession {
                 .proposals
                 .retain(|p| p.kind != plantool_core::ProposalKind::PlanRevision);
         }
-        if from != to {
-            g.state.stage = to;
-            self.broadcast(&mut g, LiveEvent::StageChanged { from, to, actor });
+        let next = if revising { from } else { to };
+        if from != next {
+            g.state.stage = next;
+            self.broadcast(
+                &mut g,
+                LiveEvent::StageChanged {
+                    from,
+                    to: next,
+                    actor,
+                },
+            );
         } else if to == Stage::Approved {
             let session = g.session.clone();
             self.broadcast(&mut g, LiveEvent::SessionUpdated { session });
         }
         self.persist_state(&g)?;
-        Ok(to)
+        Ok(next)
     }
 
     pub fn select_milestone(&self, key: &str) -> Result<(), RegistryError> {

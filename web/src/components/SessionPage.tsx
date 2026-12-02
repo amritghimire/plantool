@@ -845,6 +845,7 @@ export function SessionPage() {
                 <PlanRevisions
                   sessionKey={key}
                   sha={docs.plan.sha}
+                  approvedSha={view.state.approved?.sha}
                   content={docs.plan.content}
                 />
               )}

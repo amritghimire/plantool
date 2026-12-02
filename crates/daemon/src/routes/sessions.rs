@@ -188,6 +188,9 @@ async fn set_stage(
         Stage::parse(&body.to).ok_or_else(|| bad_request(format!("unknown stage {}", body.to)))?;
     let actor = actor_from(&headers, &state);
     let stage = s.set_stage_reviewed(to, actor, body.override_reason, body.plan_sha.as_deref())?;
+    if to == Stage::Approved && stage == Stage::Implementing {
+        state.runs.settle_paused_milestone(&s).await;
+    }
     Ok(Json(json!({ "stage": stage, "actor": actor })))
 }
 
