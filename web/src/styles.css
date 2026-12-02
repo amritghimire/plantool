@@ -1868,8 +1868,8 @@ kbd {
 .revision-comparison {
   width: 100%;
 }
-.revision-comparison pre {
-  white-space: pre-wrap;
+.revision-comparison .file-diff {
+  border: 1px solid var(--line);
 }
 .doc-empty {
   display: grid;
