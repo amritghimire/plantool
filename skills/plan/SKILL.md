@@ -86,6 +86,10 @@ The Todo checkboxes are the tasks the implementation works through, one at a tim
 drive the progress bars, so make each one a concrete, verifiable step. For small work the plan
 can be just Summary and Todo; drop the other sections rather than padding them.
 
+Never add tasks to commit, push, open a PR or create a branch. Plantool commits each milestone
+when the owner approves it, and a commit task in the plan makes the agent commit first, which
+leaves plantool nothing to commit.
+
 Before you finish, review your own plan once: unstated assumptions, missing edge cases, whether
 it is the simplest approach that follows existing patterns. Fix what you find.
 

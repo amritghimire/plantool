@@ -38,10 +38,39 @@ pub fn milestone_complete(plan: &str, key: Option<&str>) -> bool {
             .find(|p| p.name == key)
             .is_some_and(|p| p.tasks.iter().all(|t| t.checked)),
         None => {
-            let tasks = plantool_core::markdown::checkboxes(plan);
+            let tasks = plantool_core::markdown::checkboxes(&without_criteria(plan));
             !tasks.is_empty() && tasks.iter().all(|t| t.checked)
         }
     }
+}
+
+/// The plan without its "Acceptance criteria" section, which can hold boxes only the owner
+/// can verify and so must not hold back a milestone.
+fn without_criteria(plan: &str) -> String {
+    let mut skip = false;
+    plan.lines()
+        .filter(|line| {
+            if let Some(h) = line.strip_prefix("## ").or_else(|| line.strip_prefix("# ")) {
+                skip = h.trim().eq_ignore_ascii_case("Acceptance criteria");
+            }
+            !skip
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn unticked_tasks(plan: &str, key: &str) -> Vec<String> {
+    plantool_core::markdown::phases(plan)
+        .into_iter()
+        .find(|p| p.name == key)
+        .map(|p| {
+            p.tasks
+                .into_iter()
+                .filter(|t| !t.checked)
+                .map(|t| t.text)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Mark the run's milestone as waiting for the owner, open the change review, and watch it
@@ -133,9 +162,6 @@ impl RunManager {
     /// done. Agents tick tasks after their turn ends and owners tick from the browser, so the
     /// turn-end check alone misses those.
     pub async fn settle_paused_milestone(self: &Arc<Self>, session: &Arc<LiveSession>) {
-        if session.stage() != Stage::Implementing {
-            return;
-        }
         let Some(run) = session
             .runs()
             .into_iter()
@@ -144,6 +170,17 @@ impl RunManager {
         else {
             return;
         };
+        // Older versions dropped a mid-build revision acceptance back to approved, which hid
+        // the milestone the owner still had to approve.
+        if session.stage() == Stage::Approved
+            && !session.state().plan_revision_pending
+            && (run.milestone_pending || run.milestone_key.is_some())
+        {
+            let _ = session.set_stage(Stage::Implementing, plantool_core::Actor::Agent);
+        }
+        if session.stage() != Stage::Implementing {
+            return;
+        }
         let step = run.implementation_mode == ImplementationMode::StepByStep
             || run.milestone_key.is_some();
         let paused = matches!(run.status, RunStatus::Idle | RunStatus::Stopped);
@@ -362,6 +399,7 @@ impl RunManager {
         let consumer_manager = self.clone();
         let consumer = tokio::spawn(async move {
             let mut seq = 0u64;
+            let mut nudged = false;
             let mut current = consumer_session
                 .run(&consumer_id)
                 .unwrap_or_else(|| panic!("run {consumer_id} vanished"));
@@ -421,6 +459,19 @@ impl RunManager {
                                 .doc(plantool_core::DocKind::Plan)
                                 .is_some_and(|p| milestone_complete(&p.content, Some(key)));
                             if !complete {
+                                let open = consumer_session
+                                    .doc(plantool_core::DocKind::Plan)
+                                    .map(|p| unticked_tasks(&p.content, key))
+                                    .unwrap_or_default();
+                                if !nudged && !open.is_empty() {
+                                    nudged = true;
+                                    let list = open
+                                        .iter()
+                                        .map(|t| format!("- {t}"))
+                                        .collect::<Vec<_>>()
+                                        .join("\n");
+                                    let _ = consumer_manager.send(&consumer_id, RunInput::Text(format!("{key} still has unticked tasks:\n{list}\nPlantool offers the milestone to the owner only when every task of the phase is ticked. Tick the ones you finished and finish the rest. For a task that cannot be done in this phase, propose a plan revision or post a plan comment saying why it stays open. Then end your turn; do not ask in chat to mark the milestone done."))).await;
+                                }
                                 continue;
                             }
                             let state = consumer_session.state();

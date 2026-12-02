@@ -2537,3 +2537,120 @@ async fn a_stopped_run_whose_phase_is_already_done_is_offered_on_settle() {
         "a second settle is a no-op"
     );
 }
+
+#[tokio::test]
+async fn criteria_do_not_hold_back_a_plan_without_phases() {
+    let plan = "# Plan\n## Acceptance criteria\n### Must have\n- [ ] works on hardware\n## Tasks\n- [x] a\n- [x] b\n";
+    assert!(plantool_daemon::runs::milestone_complete(plan, None));
+    assert!(!plantool_daemon::runs::milestone_complete(
+        "## Acceptance criteria\n- [ ] only criteria\n",
+        None
+    ));
+}
+
+fn pending_milestone_run(cwd: &std::path::Path) -> plantool_core::Run {
+    plantool_core::Run {
+        idle_stopped: false,
+        milestone_key: Some("Phase 1: First".into()),
+        plan_sha: None,
+        id: "ready".into(),
+        provider: plantool_core::Provider::Claude,
+        provider_session_id: None,
+        stage: plantool_core::Stage::Implementing,
+        implementation_mode: plantool_core::ImplementationMode::StepByStep,
+        milestone_pending: true,
+        milestone_review: None,
+        milestone_base: None,
+        milestones_approved: 0,
+        milestone_commit: None,
+        implementation_base: None,
+        task: Some("implement".into()),
+        cwd: cwd.to_path_buf(),
+        status: plantool_core::RunStatus::Stopped,
+        model: None,
+        permission_mode: Default::default(),
+        started_at: plantool_core::now(),
+        ended_at: Some(plantool_core::now()),
+        error: None,
+        seq: 0,
+    }
+}
+
+#[tokio::test]
+async fn accepting_a_revision_mid_build_keeps_the_milestone_reviewable() {
+    use plantool_core::{Actor, DocKind, Stage};
+    let h = harness();
+    let (_, created) = call(
+        &h.app,
+        "POST",
+        "/api/sessions",
+        Some(json!({"slug":"midbuild","repo":h.repo})),
+        false,
+        "127.0.0.1",
+    )
+    .await;
+    let key = created["session"]["key"].as_str().unwrap();
+    let live = h.state.registry.get_key(key).unwrap();
+    let path = live.doc_path(DocKind::Plan);
+    let plan = "# Plan\n### Phase 1: First\n- [x] One\n### Phase 2: Second\n- [ ] Two\n";
+    std::fs::write(&path, plan).unwrap();
+    live.capture_doc(DocKind::Plan).unwrap();
+    live.set_stage(Stage::Approved, Actor::Human).unwrap();
+    live.set_stage(Stage::Implementing, Actor::Agent).unwrap();
+    live.upsert_run(pending_milestone_run(&h.repo), |r| {
+        plantool_daemon::events::LiveEvent::RunStarted { run: r }
+    })
+    .unwrap();
+    std::fs::write(&path, format!("{plan}- [ ] Added\n")).unwrap();
+    live.capture_doc(DocKind::Plan).unwrap();
+    assert!(live.state().plan_revision_pending);
+
+    let current = live.doc(DocKind::Plan).unwrap().sha;
+    let (status, body) = call(
+        &h.app,
+        "POST",
+        &format!("/api/sessions/{key}/stage"),
+        Some(json!({"to":"approved","plan_sha":current})),
+        true,
+        "127.0.0.1",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["stage"], json!("implementing"));
+    assert_eq!(live.stage(), Stage::Implementing);
+    assert!(!live.state().plan_revision_pending);
+    assert_eq!(live.state().approved.unwrap().sha, current);
+    assert!(live.run("ready").unwrap().milestone_pending);
+}
+
+#[tokio::test]
+async fn a_build_dropped_back_to_approved_is_restored_on_settle() {
+    use plantool_core::{Actor, DocKind, Stage};
+    let h = harness();
+    let (_, created) = call(
+        &h.app,
+        "POST",
+        "/api/sessions",
+        Some(json!({"slug":"stuck","repo":h.repo})),
+        false,
+        "127.0.0.1",
+    )
+    .await;
+    let key = created["session"]["key"].as_str().unwrap();
+    let live = h.state.registry.get_key(key).unwrap();
+    std::fs::write(
+        live.doc_path(DocKind::Plan),
+        "# Plan\n### Phase 1: First\n- [x] One\n### Phase 2: Second\n- [ ] Two\n",
+    )
+    .unwrap();
+    live.capture_doc(DocKind::Plan).unwrap();
+    live.set_stage(Stage::Approved, Actor::Human).unwrap();
+    live.upsert_run(pending_milestone_run(&h.repo), |r| {
+        plantool_daemon::events::LiveEvent::RunStarted { run: r }
+    })
+    .unwrap();
+
+    h.state.runs.settle_paused_milestone(&live).await;
+    assert_eq!(live.stage(), Stage::Implementing);
+    assert!(live.run("ready").unwrap().milestone_pending);
+}
