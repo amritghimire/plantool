@@ -170,6 +170,21 @@ fn reopen_difftool(path: &PathBuf, review: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn replace_design_doc(path: &PathBuf, review: &str, doc: &std::path::Path) {
+    if let Some(name) = doc.file_name() {
+        let _ = Command::new(path)
+            .args(["review", "design", "rm", "--review", review, "--name"])
+            .arg(name)
+            .stdin(Stdio::null())
+            .output();
+    }
+    let _ = Command::new(path)
+        .args(["review", "design", "add", "--review", review, "--file"])
+        .arg(doc)
+        .stdin(Stdio::null())
+        .output();
+}
+
 fn matching_target(
     target: Option<&plantool_core::ReviewTarget>,
     cwd: &std::path::Path,
@@ -213,21 +228,37 @@ pub fn open_review(
                     ));
                 }
             }
-            let mut cmd = Command::new(&path);
-            cmd.arg("diff").arg("-C").arg(&cwd).arg("--untracked");
-            if base == "HEAD" {
-                cmd.arg("--uncommitted");
+            let commit = if base == "HEAD" {
+                None
             } else {
-                cmd.arg(git::commit_base(&cwd, base)?);
+                Some(git::commit_base(&cwd, base)?)
+            };
+            let plan = plan_path.filter(|p| p.is_file());
+            let run_diff = |design: Option<&PathBuf>| -> anyhow::Result<(String, String, bool)> {
+                let mut cmd = Command::new(&path);
+                cmd.arg("diff").arg("-C").arg(&cwd).arg("--untracked");
+                match &commit {
+                    Some(commit) => cmd.arg(commit),
+                    None => cmd.arg("--uncommitted"),
+                };
+                cmd.arg("--no-open");
+                if let Some(p) = design {
+                    cmd.arg("--design").arg(p);
+                }
+                let out = cmd.stdin(Stdio::null()).output()?;
+                Ok((
+                    String::from_utf8_lossy(&out.stdout).to_string(),
+                    String::from_utf8_lossy(&out.stderr).to_string(),
+                    out.status.success(),
+                ))
+            };
+            let (mut stdout, mut stderr, mut ok) = run_diff(plan.as_ref())?;
+            // The review already holds an older plan.md; open it without the doc, then swap the doc.
+            let stale_plan = !ok && plan.is_some() && stderr.contains("already exists");
+            if stale_plan {
+                (stdout, stderr, ok) = run_diff(None)?;
             }
-            cmd.arg("--no-open");
-            if let Some(p) = plan_path.filter(|p| p.is_file()) {
-                cmd.arg("--design").arg(p);
-            }
-            let out = cmd.stdin(Stdio::null()).output()?;
-            let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-            let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-            if !out.status.success() {
+            if !ok {
                 anyhow::bail!(
                     "difftool failed: {}",
                     if stderr.trim().is_empty() {
@@ -248,6 +279,9 @@ pub fn open_review(
                         .split("/r/")
                         .nth(1)
                         .map(|s| s.trim_end_matches('/').to_string());
+                    if let (true, Some(r), Some(p)) = (stale_plan, &review, &plan) {
+                        replace_design_doc(&path, r, p);
+                    }
                     let opened = match &review {
                         Some(r) => Command::new(&path)
                             .arg("open")
