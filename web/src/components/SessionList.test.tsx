@@ -4,6 +4,12 @@ import { api } from "../api";
 import type { SessionView } from "../types";
 import { SessionList } from "./SessionList";
 
+beforeEach(() => {
+  localStorage.clear();
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-01-10T00:00:00Z"));
+});
+afterEach(() => vi.restoreAllMocks());
+
 const base: SessionView = {
   key: "repo/one",
   url_path: "/s/repo/one",
@@ -153,4 +159,28 @@ it("shows the no-match state, not the first-run panel, when a search finds nothi
   expect(screen.getByRole("heading", { name: "No matching sessions" })).toBeInTheDocument();
   expect(screen.getByText("zzz")).toBeInTheDocument();
   expect(screen.queryByText("No sessions yet")).toBeNull();
+});
+
+it("folds sessions untouched for two weeks under their own toggle", async () => {
+  const stale = { ...base, key: "repo/stale", url_path: "/s/repo/stale", session: { ...base.session, slug: "stale", title: "Stale", created_at: "2025-11-01T00:00:00Z" }, state: { ...base.state, stage: "research-review" as const, updated_at: "2025-12-01T00:00:00Z" } };
+  vi.spyOn(api, "sessions").mockResolvedValue([stale]);
+  render(<MemoryRouter><SessionList /></MemoryRouter>);
+  const toggle = await screen.findByRole("button", { name: /Untouched for 14\+ days/ });
+  expect(screen.queryByRole("link", { name: "Open Stale" })).toBeNull();
+  fireEvent.click(toggle);
+  expect(screen.getByRole("link", { name: "Open Stale" })).toBeInTheDocument();
+});
+
+it("restores the last step and repository filter on the next load", async () => {
+  const other = { ...base, key: "other/x", url_path: "/s/other/x", session: { ...base.session, repo_slug: "other", slug: "x", title: "Elsewhere" } };
+  vi.spyOn(api, "sessions").mockResolvedValue([base, other]);
+  const first = render(<MemoryRouter><SessionList /></MemoryRouter>);
+  await screen.findByRole("link", { name: "Open Elsewhere" });
+  fireEvent.change(screen.getByRole("combobox", { name: "Repository" }), { target: { value: "other" } });
+  fireEvent.click(screen.getByRole("button", { name: /^Research/ }));
+  first.unmount();
+  render(<MemoryRouter><SessionList /></MemoryRouter>);
+  expect(await screen.findByRole("link", { name: "Open Elsewhere" })).toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Open One" })).toBeNull();
+  expect(screen.getByRole("button", { name: /^Research/ })).toHaveAttribute("aria-pressed", "true");
 });
