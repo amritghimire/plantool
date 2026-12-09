@@ -10,6 +10,12 @@ export const SHORTCUT_GROUPS: { title: string; keys: [string[], string][] }[] = 
       [["k"], "Previous session"],
       [["Enter"], "Open the focused session"],
       [["/"], "Search sessions"],
+      [["1"], "Research only"],
+      [["2"], "Plan only"],
+      [["3"], "Build only"],
+      [["4"], "Review only"],
+      [["5"], "Done only"],
+      [["0"], "Every step"],
     ],
   },
   {

@@ -15,8 +15,8 @@ import {
 } from "@phosphor-icons/react";
 import { api } from "../api";
 import type { SessionView } from "../types";
-import { QUEUES, age, groupQueue, sessionAttention, type Mark } from "../lib/inbox";
-import { STEPS, isLive } from "../lib/notice";
+import { OLDER_DAYS, QUEUES, age, groupQueue, isOlder, matchesRepo, repoOptions, sessionAttention, type Mark, type Queue } from "../lib/inbox";
+import { STEPS, isLive, stepOf } from "../lib/notice";
 import { stepFocus, useShortcuts } from "../lib/shortcuts";
 import { DropSessionDialog } from "./DropSessionDialog";
 import { NewSessionDialog } from "./NewSessionDialog";
@@ -36,9 +36,29 @@ const MARK_ICON: Record<Mark, typeof CircleIcon> = {
   idle: CircleIcon,
 };
 
+const FILTERS_KEY = "plantool.inbox.filters";
+type Filters = { step: string; repo: string };
+
+function readFilters(): Filters {
+  try {
+    const saved = JSON.parse(localStorage.getItem(FILTERS_KEY) ?? "{}") as Partial<Filters>;
+    return { step: saved.step ?? "", repo: saved.repo ?? "" };
+  } catch {
+    return { step: "", repo: "" };
+  }
+}
+
+function writeFilters(filters: Filters) {
+  try {
+    localStorage.setItem(FILTERS_KEY, JSON.stringify(filters));
+  } catch {
+    // ignore
+  }
+}
+
 const squash = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, "");
 
-function SessionRow({ view, onDrop }: { view: SessionView; onDrop: () => void }) {
+function SessionRow({ view, showStep, onDrop }: { view: SessionView; showStep: boolean; onDrop: () => void }) {
   const a = sessionAttention(view);
   const s = view.session;
   const Icon = MARK_ICON[a.mark];
@@ -58,6 +78,7 @@ function SessionRow({ view, onDrop }: { view: SessionView; onDrop: () => void })
         </Link>
         {showSlug && <span className="row-slug">{s.slug}</span>}
       </span>
+      <span className="row-step">{showStep ? stepOf(view) : ""}</span>
       <span className="row-repo" title={s.repo.root}>
         {s.repo_slug}
       </span>
@@ -139,11 +160,34 @@ export function SessionList() {
   const [settings, setSettings] = useState(params.get("settings") === "1");
   const [query, setQuery] = useState("");
   const [allDone, setAllDone] = useState(false);
+  const [showOlder, setShowOlder] = useState<Queue[]>([]);
   const [dropping, setDropping] = useState<SessionView | null>(null);
   const [busy, setBusy] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const repo = params.get("repo") ?? "";
+  const stepParam = params.get("step") ?? "";
+  const step = STEPS.find((name) => name.toLowerCase() === stepParam) ?? null;
+  const restored = useRef(false);
+  useEffect(() => {
+    if (!restored.current) {
+      restored.current = true;
+      const saved = readFilters();
+      if (!params.has("step") && !params.has("repo") && (saved.step || saved.repo)) {
+        setParams(
+          (current) => {
+            const next = new URLSearchParams(current);
+            if (saved.step) next.set("step", saved.step);
+            if (saved.repo) next.set("repo", saved.repo);
+            return next;
+          },
+          { replace: true },
+        );
+        return;
+      }
+    }
+    writeFilters({ step: stepParam, repo });
+  }, [stepParam, repo, params, setParams]);
   const setParam = (key: string, value: string | null) =>
     setParams(
       (current) => {
@@ -200,20 +244,17 @@ export function SessionList() {
     j: () => stepFocus(rowLinks(), 1),
     k: () => stepFocus(rowLinks(), -1),
     "/": () => searchRef.current?.focus(),
+    "0": () => setParam("step", null),
+    ...Object.fromEntries(
+      STEPS.map((name, i) => [String(i + 1), () => setParam("step", name.toLowerCase())]),
+    ),
   });
 
   const search = query.trim().toLowerCase();
-  const repositories = [
-    ...(sessions ?? [])
-      .reduce(
-        (m, v) => m.set(v.session.repo_slug, (m.get(v.session.repo_slug) ?? 0) + 1),
-        new Map<string, number>(),
-      )
-      .entries(),
-  ].sort(([a], [b]) => a.localeCompare(b));
-  const visible = (sessions ?? []).filter(
+  const repositories = repoOptions((sessions ?? []).map((v) => v.session.repo_slug));
+  const matching = (sessions ?? []).filter(
     (s) =>
-      (!repo || s.session.repo_slug === repo) &&
+      matchesRepo(s.session.repo_slug, repo) &&
       (!search ||
         [
           s.session.title,
@@ -224,10 +265,23 @@ export function SessionList() {
           s.workspace_branch ?? "",
         ].some((value) => value.toLowerCase().includes(search))),
   );
+  const stepCounts = matching.reduce(
+    (m, v) => m.set(stepOf(v), (m.get(stepOf(v)) ?? 0) + 1),
+    new Map<string, number>(),
+  );
+  const visible = step ? matching.filter((v) => stepOf(v) === step) : matching;
   const groups = groupQueue(visible);
   const clear = () => {
     setQuery("");
-    setParam("repo", null);
+    setParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        next.delete("repo");
+        next.delete("step");
+        return next;
+      },
+      { replace: true },
+    );
   };
   const drop = async (removeWorktree: boolean) => {
     if (!dropping) return;
@@ -300,21 +354,48 @@ export function SessionList() {
             {error}
           </p>
         )}
-        {repositories.length > 1 && (
-          <label className="repo-filter">
-            <span>Repository</span>
-            <span className="select-wrap">
-            <select value={repo} onChange={(e) => setParam("repo", e.target.value || null)}>
-              <option value="">All repositories ({sessions?.length ?? 0})</option>
-              {repositories.map(([name, n]) => (
-                <option key={name} value={name}>
-                  {name} ({n})
-                </option>
+        {sessions && sessions.length > 0 && (
+          <div className="inbox-filters">
+            <div className="step-filter chips" role="group" aria-label="Filter by step">
+              <button
+                className="chip"
+                type="button"
+                aria-pressed={!step}
+                aria-keyshortcuts="0"
+                onClick={() => setParam("step", null)}
+              >
+                All <span className="chip-count">{matching.length}</span>
+              </button>
+              {STEPS.map((name, i) => (
+                <button
+                  key={name}
+                  className="chip"
+                  type="button"
+                  aria-pressed={step === name}
+                  aria-keyshortcuts={String(i + 1)}
+                  onClick={() => setParam("step", step === name ? null : name.toLowerCase())}
+                >
+                  {name} <span className="chip-count">{stepCounts.get(name) ?? 0}</span>
+                </button>
               ))}
-            </select>
-            <CaretDownIcon className="select-caret" size={14} aria-hidden="true" />
-            </span>
-          </label>
+            </div>
+            {repositories.length > 1 && (
+              <label className="repo-filter">
+                <span>Repository</span>
+                <span className="select-wrap">
+                  <select value={repo} onChange={(e) => setParam("repo", e.target.value || null)}>
+                    <option value="">All repositories ({sessions.length})</option>
+                    {repositories.map((r) => (
+                      <option key={r.value} value={r.value}>
+                        {r.label} ({r.sessions})
+                      </option>
+                    ))}
+                  </select>
+                  <CaretDownIcon className="select-caret" size={14} aria-hidden="true" />
+                </span>
+              </label>
+            )}
+          </div>
         )}
         {!sessions && !error && (
           <div className="session-skeleton" role="status" aria-label="Loading sessions">
@@ -344,6 +425,7 @@ export function SessionList() {
                   {" "}in <code>{repo}</code>
                 </>
               )}
+              {step && <> at the {step} step</>}
               . Try a title, repository, branch or words from the brief.
             </p>
             <button className="btn" type="button" onClick={clear}>
@@ -354,8 +436,15 @@ export function SessionList() {
         {visible.length > 0 &&
           QUEUES.map(({ id, title }) => {
             const items = groups[id];
-            if (!items.length && id !== "waiting") return null;
+            if (!items.length && (id !== "waiting" || step)) return null;
             const shown = id === "done" && !allDone ? items.slice(0, DONE_CAP) : items;
+            const foldable = id === "waiting" || id === "idle";
+            const recent = foldable ? shown.filter((v) => !isOlder(sessionAttention(v).since)) : shown;
+            const older = foldable ? shown.filter((v) => isOlder(sessionAttention(v).since)) : [];
+            const olderOpen = showOlder.includes(id);
+            const row = (v: SessionView) => (
+              <SessionRow key={v.key} view={v} showStep={!step} onDrop={() => setDropping(v)} />
+            );
             return (
               <section key={id} className={`queue queue-${id}`} aria-labelledby={`queue-${id}`}>
                 <h2 id={`queue-${id}`}>
@@ -365,11 +454,24 @@ export function SessionList() {
                 {items.length === 0 ? (
                   <p className="queue-empty">Nothing is waiting on you.</p>
                 ) : (
-                  <ul>
-                    {shown.map((s) => (
-                      <SessionRow key={s.key} view={s} onDrop={() => setDropping(s)} />
-                    ))}
-                  </ul>
+                  recent.length > 0 && <ul>{recent.map(row)}</ul>
+                )}
+                {older.length > 0 && (
+                  <>
+                    <button
+                      className="queue-older"
+                      type="button"
+                      aria-expanded={olderOpen}
+                      onClick={() =>
+                        setShowOlder((open) => (olderOpen ? open.filter((q) => q !== id) : [...open, id]))
+                      }
+                    >
+                      <CaretDownIcon size={14} aria-hidden="true" />
+                      Untouched for {OLDER_DAYS}+ days
+                      <span className="queue-count">{older.length}</span>
+                    </button>
+                    {olderOpen && <ul className="queue-older-list">{older.map(row)}</ul>}
+                  </>
                 )}
                 {shown.length < items.length && (
                   <button className="link queue-more" type="button" onClick={() => setAllDone(true)}>

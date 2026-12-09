@@ -22,8 +22,8 @@ export interface Attention {
 }
 
 export const QUEUES: { id: Queue; title: string }[] = [
-  { id: "waiting", title: "Waiting on you" },
   { id: "running", title: "Agent running" },
+  { id: "waiting", title: "Waiting on you" },
   { id: "done", title: "Recently done" },
   { id: "idle", title: "Not started or idle" },
 ];
@@ -125,8 +125,18 @@ export function sessionAttention(view: SessionView): Attention {
     reason: [action, counts && open ? `${open} open` : null, blockerText]
       .filter(Boolean)
       .join(" · "),
-    since: view.state.updated_at || view.session.created_at,
+    since: lastActivity(view),
   };
+}
+
+export function lastActivity(view: SessionView): string {
+  const stamps = [
+    view.state.updated_at,
+    view.session.created_at,
+    ...view.runs.flatMap((r) => [r.started_at, r.ended_at]),
+    ...view.state.comments.flatMap((c) => [c.created_at, c.updated_at]),
+  ];
+  return stamps.reduce<string>((latest, t) => (t && Date.parse(t) > Date.parse(latest || "0") ? t : latest), "");
 }
 
 export function groupQueue(views: SessionView[]): Record<Queue, SessionView[]> {
@@ -134,10 +144,50 @@ export function groupQueue(views: SessionView[]): Record<Queue, SessionView[]> {
   const attention = new Map(views.map((v) => [v.key, sessionAttention(v)]));
   for (const v of views) groups[attention.get(v.key)!.queue].push(v);
   const at = (v: SessionView) => attention.get(v.key)!.since;
-  groups.waiting.sort((a, b) => at(a).localeCompare(at(b)));
-  for (const q of ["running", "done", "idle"] as const)
-    groups[q].sort((a, b) => at(b).localeCompare(at(a)));
+  for (const q of QUEUES) groups[q.id].sort((a, b) => Date.parse(at(b)) - Date.parse(at(a)));
   return groups;
+}
+
+export const OLDER_DAYS = 14;
+
+export function isOlder(iso: string, now = Date.now()): boolean {
+  return now - Date.parse(iso) > OLDER_DAYS * 86_400_000;
+}
+
+const GENERATED = /^(.+?)-[0-9a-f]{8,}$/;
+
+export interface RepoOption {
+  value: string;
+  label: string;
+  sessions: number;
+}
+
+export function repoOptions(slugs: string[]): RepoOption[] {
+  const counts = new Map<string, number>();
+  for (const slug of slugs) counts.set(slug, (counts.get(slug) ?? 0) + 1);
+  const families = new Map<string, string[]>();
+  for (const slug of counts.keys()) {
+    const prefix = GENERATED.exec(slug)?.[1];
+    if (prefix) families.set(prefix, [...(families.get(prefix) ?? []), slug]);
+  }
+  const options: RepoOption[] = [];
+  const grouped = new Set<string>();
+  for (const [prefix, members] of families) {
+    if (members.length < 2) continue;
+    members.forEach((m) => grouped.add(m));
+    options.push({
+      value: `${prefix}-*`,
+      label: `${prefix}-* · ${members.length} repos`,
+      sessions: members.reduce((n, m) => n + counts.get(m)!, 0),
+    });
+  }
+  for (const [slug, n] of counts) if (!grouped.has(slug)) options.push({ value: slug, label: slug, sessions: n });
+  return options.sort((a, b) => a.value.localeCompare(b.value));
+}
+
+export function matchesRepo(slug: string, filter: string): boolean {
+  if (!filter) return true;
+  return filter.endsWith("-*") ? slug.startsWith(filter.slice(0, -1)) && GENERATED.test(slug) : slug === filter;
 }
 
 export function age(iso: string, now = Date.now()): string {

@@ -1,5 +1,5 @@
 import type { Comment, DocKind, Run, SessionView, Stage } from "../types";
-import { age, groupQueue, sessionAttention } from "./inbox";
+import { age, groupQueue, isOlder, lastActivity, matchesRepo, repoOptions, sessionAttention } from "./inbox";
 
 const view = (stage: Stage, over: Partial<SessionView> = {}): SessionView => ({
   key: `repo/${stage}`,
@@ -66,7 +66,7 @@ it.each<[string, SessionView, string[]]>([
   expect(pick(v)).toEqual(expected);
 });
 
-it("orders waiting oldest first and every other queue newest first", () => {
+it("orders every queue by latest activity first", () => {
   const at = (stage: Stage, key: string, updated_at: string): SessionView => {
     const v = view(stage);
     return { ...v, key, state: { ...v.state, updated_at } };
@@ -78,10 +78,15 @@ it("orders waiting oldest first and every other queue newest first", () => {
     at("done", "new-done", "2026-03-01T00:00:00Z"),
     at("new", "idle", "2026-02-01T00:00:00Z"),
   ]);
-  expect(groups.waiting.map((v) => v.key)).toEqual(["old-wait", "new-wait"]);
+  expect(groups.waiting.map((v) => v.key)).toEqual(["new-wait", "old-wait"]);
   expect(groups.done.map((v) => v.key)).toEqual(["new-done", "old-done"]);
   expect(groups.idle.map((v) => v.key)).toEqual(["idle"]);
   expect(groups.running).toEqual([]);
+});
+
+it("counts run and comment activity as the latest update", () => {
+  const v = view("implementing", { runs: [run("stopped", { started_at: "2026-02-01T00:00:00Z", ended_at: "2026-02-03T00:00:00Z" })] });
+  expect(lastActivity({ ...v, state: { ...v.state, updated_at: "2026-01-01T00:00:00Z" } })).toBe("2026-02-03T00:00:00Z");
 });
 
 it("prints compact ages", () => {
@@ -90,4 +95,22 @@ it("prints compact ages", () => {
   expect(age("2026-01-09T23:45:00Z", now)).toBe("15m");
   expect(age("2026-01-09T09:00:00Z", now)).toBe("15h");
   expect(age("2026-01-01T00:00:00Z", now)).toBe("9d");
+});
+
+it("groups generated repositories that share a prefix", () => {
+  const options = repoOptions(["aos-3ce56abeb3e4", "aos-677125b6c98a", "aos-677125b6c98a", "studio", "solo-0123456789ab"]);
+  expect(options).toEqual([
+    { value: "aos-*", label: "aos-* · 2 repos", sessions: 3 },
+    { value: "solo-0123456789ab", label: "solo-0123456789ab", sessions: 1 },
+    { value: "studio", label: "studio", sessions: 1 },
+  ]);
+  expect(matchesRepo("aos-3ce56abeb3e4", "aos-*")).toBe(true);
+  expect(matchesRepo("aos-tools", "aos-*")).toBe(false);
+  expect(matchesRepo("studio", "")).toBe(true);
+});
+
+it("marks sessions untouched for two weeks as older", () => {
+  const now = Date.parse("2026-01-31T00:00:00Z");
+  expect(isOlder("2026-01-10T00:00:00Z", now)).toBe(true);
+  expect(isOlder("2026-01-20T00:00:00Z", now)).toBe(false);
 });
