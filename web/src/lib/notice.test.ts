@@ -207,6 +207,13 @@ describe("noticeFor", () => {
     expect(n.note).toMatch(/recorded override/);
   });
 
+  it("a pending plan revision takes over replying to an idle build run", () => {
+    const v = view("implementing", { runs: [run({ status: "idle" })] });
+    const n = noticeFor({ ...v, state: { ...v.state, plan_revision_pending: true } }, ctx);
+    expect(n.primary).toEqual({ id: "accept-revision", label: "Accept plan revision" });
+    expect(n.alternates[0]).toMatchObject({ id: "open-run", label: "Reply to the agent" });
+  });
+
   it("a pending plan revision leaves a working agent alone", () => {
     const v = view("implementing", { runs: [run()] });
     const n = noticeFor({ ...v, state: { ...v.state, plan_revision_pending: true } }, ctx);

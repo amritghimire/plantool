@@ -262,7 +262,8 @@ export function noticeFor(view: SessionView, ctx: NoticeContext): Notice {
   const plan = view.docs.find((d) => d.kind === "plan");
   if (!view.state.plan_revision_pending || !plan?.exists || !n.primary) return n;
   const reviewing = n.primary.id === "approve-plan" || n.primary.id === "approve-override";
-  if (!reviewing && !REVISION_GATED.has(n.primary.id)) return n;
+  const idleReply = n.primary.id === "open-run" && n.primary.run?.status === "idle";
+  if (!reviewing && !idleReply && !REVISION_GATED.has(n.primary.id)) return n;
   const evidence = n.evidence.some((f) => f.label === "Application")
     ? n.evidence
     : [docField("Revision", "plan", view, ctx.planSha), ...n.evidence];
@@ -281,6 +282,7 @@ export function noticeFor(view: SessionView, ctx: NoticeContext): Notice {
       ? "Plan scope changed since approval. Accepting the revision approves this plan."
       : `Plan scope changed since approval. Accept the revision, then ${n.primary.label.charAt(0).toLowerCase()}${n.primary.label.slice(1)}.`,
     primary: { id: "accept-revision", label: "Accept plan revision" },
+    alternates: idleReply ? [n.primary, ...n.alternates] : n.alternates,
     milestone: n.milestone,
   };
 }
