@@ -36,6 +36,7 @@ pub fn run(a: Args) -> anyhow::Result<()> {
         DaemonCmd::Start => {
             c.ensure_daemon()?;
             println!("daemon running on {}", c.base);
+            print_bind(&c);
         }
         DaemonCmd::Stop => {
             if c.health().is_none() {
@@ -83,6 +84,7 @@ pub fn run(a: Args) -> anyhow::Result<()> {
                 .and_then(|h| h["version"].as_str().map(|s| s.to_string()))
                 .unwrap_or_default();
             println!("daemon {v} running on {}", c.base);
+            print_bind(&c);
         }
         DaemonCmd::Status => match c.health() {
             Some(h) => println!("{}", serde_json::to_string_pretty(&h)?),
@@ -90,6 +92,16 @@ pub fn run(a: Args) -> anyhow::Result<()> {
         },
     }
     Ok(())
+}
+
+fn print_bind(c: &Client) {
+    let bind = c
+        .health()
+        .and_then(|h| h["bind"].as_str().map(str::to_string));
+    if let Some(ip) = bind {
+        let port = c.base.rsplit(':').next().unwrap_or_default();
+        println!("also listening on http://{ip}:{port}");
+    }
 }
 
 pub fn serve(a: ServeArgs) -> anyhow::Result<()> {

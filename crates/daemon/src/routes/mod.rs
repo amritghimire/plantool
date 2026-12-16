@@ -85,6 +85,7 @@ async fn health(State(state): State<AppState>) -> Json<serde_json::Value> {
         "version": state.config.version,
         "pid": std::process::id(),
         "home": state.config.home,
+        "bind": state.config.bind,
         "sessions": state.registry.all().len(),
     }))
 }
