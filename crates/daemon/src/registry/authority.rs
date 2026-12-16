@@ -207,6 +207,9 @@ impl LiveSession {
                 if g.docs.get(&DocKind::Plan).map(|d| d.sha.as_str()) != Some(r.plan_sha.as_str()) {
                     return Err(rejected("plan SHA is stale"));
                 }
+                if !matches!(g.state.stage, Stage::PlanReview | Stage::Approved) {
+                    return Err(rejected("session is not in plan review"));
+                }
                 if !plantool_core::review::owner_blockers(&g.state.comments).is_empty() {
                     return Err(rejected("unresolved owner blockers"));
                 }

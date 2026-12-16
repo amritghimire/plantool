@@ -2771,6 +2771,32 @@ async fn automation_exact_plan_policy_and_owner_authority() {
         StatusCode::CONFLICT
     );
     let request = json!({"plan_sha":sha,"policy_revision":1,"request_id":"approve-x"});
+    let live = h.state.registry.get_key(key).unwrap();
+    for stage in [
+        plantool_core::Stage::Implementing,
+        plantool_core::Stage::ImplementationReview,
+        plantool_core::Stage::Done,
+    ] {
+        live.set_stage(stage, plantool_core::Actor::Human).unwrap();
+        assert_eq!(
+            authority_call(
+                app,
+                "POST",
+                &format!("{base}/automation-approval"),
+                Some(request.clone()),
+                token,
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(live.stage(), stage);
+    }
+    live.set_stage(
+        plantool_core::Stage::PlanReview,
+        plantool_core::Actor::Human,
+    )
+    .unwrap();
     let (status, approved) = authority_call(
         app,
         "POST",
