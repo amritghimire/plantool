@@ -83,7 +83,7 @@ async fn list(
 fn default_kind(actor: Actor) -> CommentKind {
     match actor {
         Actor::Human => CommentKind::Human,
-        Actor::Agent => CommentKind::Agent,
+        Actor::Agent | Actor::Automation => CommentKind::Agent,
     }
 }
 
@@ -152,13 +152,14 @@ pub struct EditBody {
 
 async fn edit(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path((repo, slug)): Path<(String, String)>,
     Json(body): Json<EditBody>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let s = resolve(&state, &format!("{repo}/{slug}"), None)?;
     let mut out = Vec::new();
     for e in body.edits {
-        out.push(s.edit_comment(&e.id, e.body)?);
+        out.push(s.edit_comment(&e.id, e.body, actor_from(&headers, &state))?);
     }
     Ok(Json(json!({ "comments": out })))
 }
@@ -193,11 +194,12 @@ async fn resolve_threads(
 
 async fn remove(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path((repo, slug)): Path<(String, String)>,
     Json(body): Json<IdsBody>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let s = resolve(&state, &format!("{repo}/{slug}"), None)?;
-    let n = s.remove_comments(&body.ids)?;
+    let n = s.remove_comments(&body.ids, actor_from(&headers, &state))?;
     Ok(Json(json!({ "removed": n })))
 }
 

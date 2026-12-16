@@ -1,3 +1,5 @@
+pub mod authority;
+pub use authority::*;
 pub mod anchor;
 pub mod handoff;
 pub mod markdown;

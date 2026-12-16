@@ -1,6 +1,8 @@
+mod authority;
 use crate::events::{LiveEvent, LiveMessage, NavTarget};
 use crate::git;
 use crate::store::{self, SessionStore};
+pub use authority::{ApprovalRequest, CheckRequest, PolicyRequest};
 use plantool_core::anchor;
 use plantool_core::markdown;
 use plantool_core::{
@@ -147,6 +149,7 @@ pub struct SessionView {
 
 pub struct LiveSession {
     pub key: String,
+    pub authority: Mutex<()>,
     pub store: SessionStore,
     inner: Mutex<Inner>,
     pub tx: broadcast::Sender<LiveMessage>,
@@ -204,6 +207,7 @@ impl LiveSession {
         let (tx, _) = broadcast::channel(256);
         let key = session.key();
         Ok(Some(Arc::new(LiveSession {
+            authority: Mutex::new(()),
             key,
             store,
             inner: Mutex::new(Inner {
@@ -586,6 +590,9 @@ impl LiveSession {
         reason: Option<String>,
         plan_sha: Option<&str>,
     ) -> Result<Stage, RegistryError> {
+        if to == Stage::Approved {
+            self.capture_doc(DocKind::Plan)?;
+        }
         let mut g = self.lock();
         let from = g.state.stage;
         transition(from, to, actor)?;
@@ -617,6 +624,7 @@ impl LiveSession {
                 .docs
                 .get(&DocKind::Plan)
                 .map(|doc| plantool_core::Approval {
+                    authority: None,
                     sha: doc.sha.clone(),
                     at: plantool_core::now(),
                     override_reason: reason,
@@ -1050,6 +1058,11 @@ impl LiveSession {
         let mut g = self.lock();
         let mut resolved = Vec::with_capacity(items.len());
         for nc in &items {
+            if default_kind != CommentKind::Human && nc.kind == Some(CommentKind::Human) {
+                return Err(RegistryError::ReviewBlocked(
+                    "agent input cannot claim human authority".into(),
+                ));
+            }
             resolved.push(self.resolve_anchor(&g, nc)?);
         }
         let now = plantool_core::now();
@@ -1149,7 +1162,12 @@ impl LiveSession {
         Ok(c)
     }
 
-    pub fn edit_comment(&self, id: &str, body: String) -> Result<Comment, RegistryError> {
+    pub fn edit_comment(
+        &self,
+        id: &str,
+        body: String,
+        actor: Actor,
+    ) -> Result<Comment, RegistryError> {
         let mut g = self.lock();
         let seq = g.state.seq + 1;
         let c = g
@@ -1158,6 +1176,11 @@ impl LiveSession {
             .iter_mut()
             .find(|c| c.id == id)
             .ok_or_else(|| RegistryError::UnknownComment(id.to_string()))?;
+        if actor != Actor::Human && c.kind == CommentKind::Human {
+            return Err(RegistryError::ReviewBlocked(
+                "only the owner can edit owner input".into(),
+            ));
+        }
         c.body = body;
         c.updated_at = Some(plantool_core::now());
         c.seq = seq;
@@ -1207,12 +1230,22 @@ impl LiveSession {
         Ok(out)
     }
 
-    pub fn remove_comments(&self, ids: &[String]) -> Result<usize, RegistryError> {
+    pub fn remove_comments(&self, ids: &[String], actor: Actor) -> Result<usize, RegistryError> {
         let mut g = self.lock();
         for id in ids {
             if !g.state.comments.iter().any(|c| &c.id == id) {
                 return Err(RegistryError::UnknownComment(id.clone()));
             }
+        }
+        if actor != Actor::Human
+            && g.state.comments.iter().any(|c| {
+                c.kind == CommentKind::Human
+                    && (ids.contains(&c.id) || c.parent.as_ref().is_some_and(|p| ids.contains(p)))
+            })
+        {
+            return Err(RegistryError::ReviewBlocked(
+                "only the owner can remove owner input".into(),
+            ));
         }
         let before = g.state.comments.len();
         let mut removed_ids: Vec<String> = Vec::new();

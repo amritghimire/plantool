@@ -56,7 +56,27 @@ export function setAuthorName(name: string) {
   }
 }
 
+export interface AutomationPolicy {
+  revision: number;
+  actor_id: string;
+  label: string;
+  external_owner: string;
+  enabled: boolean;
+  permissions: string[];
+  at: string;
+}
+export interface AutomationAuthorization {
+  policy: AutomationPolicy | null;
+  approval: { actor_kind: "automation"; actor_id: string; policy_label: string; policy_revision: number; plan_sha: string } | null;
+  current_plan_sha: string | null;
+  ready_to_implement: boolean;
+  reasons: string[];
+  blockers: string[];
+}
+
 export const api = {
+  automationAuthorization: (key: string) => request<AutomationAuthorization>("GET", `/api/sessions/${key}/authorization`),
+  automationPolicy: (key: string, body: { expected_revision: number; actor_id: string; label: string; external_owner: "agentic-os"; enabled: boolean }) => request<{ policy: AutomationPolicy; credential: string | null }>("PUT", `/api/sessions/${key}/automation-policy`, body),
   setContext: (key: string, body: { base?: string; branch?: string; workspace?: string; difftool?: string; pause_rule?: { mode: string; rule?: string } }) => request<{ view: SessionView }>("POST", `/api/sessions/${key}/where`, body),
   contextProposal: (key: string, id: string, dismiss: boolean) => request<{ view: SessionView }>("POST", `/api/sessions/${key}/proposals`, { id, dismiss }),
   diffToolSetting: () => request<{ value: string | null; difftool: string | null }>("GET", "/api/settings/difftool"),

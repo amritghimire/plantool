@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 pub enum Actor {
     Human,
     Agent,
+    Automation,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]

@@ -2654,3 +2654,335 @@ async fn a_build_dropped_back_to_approved_is_restored_on_settle() {
     assert_eq!(live.stage(), Stage::Implementing);
     assert!(live.run("ready").unwrap().milestone_pending);
 }
+
+async fn authority_call(
+    app: &axum::Router,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    token: &str,
+) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::HOST, "127.0.0.1")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.map_or(String::new(), |v| v.to_string())))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+#[tokio::test]
+async fn automation_exact_plan_policy_and_owner_authority() {
+    let h = harness();
+    let app = &h.app;
+    let (_, created) = call(
+        app,
+        "POST",
+        "/api/sessions",
+        Some(json!({"slug":"authority","cwd":h.repo})),
+        false,
+        "127.0.0.1",
+    )
+    .await;
+    let key = created["session"]["key"].as_str().unwrap();
+    let base = format!("/api/sessions/{key}");
+    let (_, path) = call(
+        app,
+        "GET",
+        &format!("{base}/docs/plan/path"),
+        None,
+        false,
+        "127.0.0.1",
+    )
+    .await;
+    let path = Path::new(path["path"].as_str().unwrap());
+    std::fs::write(path, "# Exact plan X\n\n- [ ] Bounded work\n").unwrap();
+    let (_, captured) = call(
+        app,
+        "POST",
+        &format!("{base}/docs/plan/touch"),
+        Some(json!({})),
+        false,
+        "127.0.0.1",
+    )
+    .await;
+    let sha = captured["sha"].as_str().unwrap();
+    let policy = json!({"expected_revision":0,"actor_id":"agentic-os","label":"Bounded test policy","external_owner":"agentic-os","enabled":true});
+    assert_eq!(
+        call(
+            app,
+            "PUT",
+            &format!("{base}/automation-policy"),
+            Some(policy.clone()),
+            false,
+            "127.0.0.1"
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, grant) = call(
+        app,
+        "PUT",
+        &format!("{base}/automation-policy"),
+        Some(policy),
+        true,
+        "127.0.0.1",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{grant}");
+    let token = grant["credential"].as_str().unwrap();
+    assert_eq!(
+        authority_call(app, "GET", &format!("{base}/authorization"), None, "wrong")
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        authority_call(
+            app,
+            "POST",
+            &format!("{base}/brief"),
+            Some(json!({"brief":"widen permissions"})),
+            token
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(
+            app,
+            "POST",
+            &format!("{base}/runs"),
+            Some(json!({"provider":"codex","stage":"research"})),
+            false,
+            "127.0.0.1"
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let request = json!({"plan_sha":sha,"policy_revision":1,"request_id":"approve-x"});
+    let (status, approved) = authority_call(
+        app,
+        "POST",
+        &format!("{base}/automation-approval"),
+        Some(request.clone()),
+        token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+    assert_eq!(approved["approval"]["actor_kind"], "automation");
+    assert_eq!(approved["ready_to_implement"], true);
+    assert!(!approved.to_string().contains(token));
+    let (_, replay) = authority_call(
+        app,
+        "POST",
+        &format!("{base}/automation-approval"),
+        Some(request.clone()),
+        token,
+    )
+    .await;
+    assert_eq!(
+        approved["approval"]["approval_id"],
+        replay["approval"]["approval_id"]
+    );
+    let comment =
+        json!({"doc":"plan","line":1,"body":"Owner prerequisite","type":"blocker","kind":"human"});
+    assert_eq!(
+        call(
+            app,
+            "POST",
+            &format!("{base}/comments"),
+            Some(comment.clone()),
+            false,
+            "127.0.0.1"
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let (_, blocker) = call(
+        app,
+        "POST",
+        &format!("{base}/comments"),
+        Some(comment),
+        true,
+        "127.0.0.1",
+    )
+    .await;
+    let id = blocker["comments"][0]["id"].as_str().unwrap();
+    assert_eq!(
+        call(
+            app,
+            "POST",
+            &format!("{base}/comments/remove"),
+            Some(json!({"ids":[id]})),
+            false,
+            "127.0.0.1"
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        call(
+            app,
+            "POST",
+            &format!("{base}/comments/edit"),
+            Some(json!({"edits":[{"id":id,"body":"rewritten"}]})),
+            false,
+            "127.0.0.1"
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        authority_call(
+            app,
+            "POST",
+            &format!("{base}/automation-approval"),
+            Some(request.clone()),
+            token
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    call(
+        app,
+        "POST",
+        &format!("{base}/comments/resolve"),
+        Some(json!({"ids":[id]})),
+        true,
+        "127.0.0.1",
+    )
+    .await;
+    std::fs::write(path, "# Exact plan X\n\n- [x] Bounded work\n").unwrap();
+    assert_eq!(
+        authority_call(
+            app,
+            "POST",
+            &format!("{base}/authorization/check"),
+            Some(json!({"plan_sha":sha,"policy_revision":1})),
+            token
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        h.state
+            .registry
+            .get_key(key)
+            .unwrap()
+            .state()
+            .automation
+            .approvals[0]
+            .plan_sha,
+        sha
+    );
+    std::fs::write(path, "# Plan Y\n\n- [ ] Different work\n").unwrap();
+    assert_eq!(
+        authority_call(
+            app,
+            "POST",
+            &format!("{base}/authorization/check"),
+            Some(json!({"plan_sha":sha,"policy_revision":1})),
+            token
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        authority_call(
+            app,
+            "POST",
+            &format!("{base}/automation-approval"),
+            Some(request),
+            token
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let (status,revoked)=call(app,"PUT",&format!("{base}/automation-policy"),Some(json!({"expected_revision":1,"actor_id":"agentic-os","label":"Revoked","external_owner":"agentic-os","enabled":false})),true,"127.0.0.1").await;
+    assert_eq!(status, StatusCode::OK, "{revoked}");
+    assert_eq!(
+        authority_call(app, "GET", &format!("{base}/authorization"), None, token)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (_, view) = call(app, "GET", &base, None, false, "127.0.0.1").await;
+    assert_eq!(view["state"]["automation"]["external_owner"], "agentic-os");
+    assert_eq!(view["runs"], json!([]));
+    let registry = Registry::load(h.state.config.home.clone()).unwrap();
+    let loaded = registry.get_key(key).unwrap();
+    assert!(loaded.authenticate_automation(token).is_err());
+    assert!(loaded.external_owned());
+    assert_eq!(loaded.state().automation.approvals[0].plan_sha, sha);
+    let (_, current) = call(
+        app,
+        "POST",
+        &format!("{base}/docs/plan/touch"),
+        Some(json!({})),
+        false,
+        "127.0.0.1",
+    )
+    .await;
+    let (status, human) = call(
+        app,
+        "POST",
+        &format!("{base}/stage"),
+        Some(json!({"to":"approved","plan_sha":current["sha"]})),
+        true,
+        "127.0.0.1",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{human}");
+    assert!(h
+        .state
+        .registry
+        .get_key(key)
+        .unwrap()
+        .state()
+        .approved
+        .unwrap()
+        .authority
+        .is_none());
+}
+
+#[tokio::test]
+async fn hosted_history_prevents_external_ownership_claim() {
+    let h = harness();
+    let (_, created) = call(
+        &h.app,
+        "POST",
+        "/api/sessions",
+        Some(json!({"slug":"hosted-history","cwd":h.repo})),
+        false,
+        "127.0.0.1",
+    )
+    .await;
+    let key = created["session"]["key"].as_str().unwrap();
+    let s = h.state.registry.get_key(key).unwrap();
+    let run:plantool_core::Run=serde_json::from_value(json!({"id":"labelled-stopped-fixture","provider":"codex","stage":"researching","cwd":h.repo,"status":"stopped","started_at":plantool_core::now()})).unwrap();
+    s.upsert_run(run, |run| plantool_daemon::events::LiveEvent::RunStarted {
+        run,
+    })
+    .unwrap();
+    let (status,_)=call(&h.app,"PUT",&format!("/api/sessions/{key}/automation-policy"),Some(json!({"expected_revision":0,"actor_id":"agentic-os","label":"No hosted overlap","external_owner":"agentic-os","enabled":true})),true,"127.0.0.1").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(!s.external_owned());
+}
