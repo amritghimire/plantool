@@ -1,4 +1,5 @@
 pub mod archive;
+pub mod automation;
 pub mod changes;
 pub mod comments;
 pub mod files;
@@ -75,6 +76,7 @@ pub fn author_from(headers: &HeaderMap, actor: Actor) -> String {
         .unwrap_or_else(|| match actor {
             Actor::Human => "you".to_string(),
             Actor::Agent => "agent".to_string(),
+            Actor::Automation => "automation".to_string(),
         })
 }
 
@@ -107,6 +109,7 @@ pub fn router(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/shutdown", post(shutdown))
         .merge(sessions::routes())
+        .merge(automation::routes())
         .merge(comments::routes())
         .merge(files::routes())
         .merge(changes::routes())
@@ -122,6 +125,10 @@ pub fn router(state: AppState) -> Router {
         .route("/shutdown", post(shutdown))
         .fallback(spa)
         .layer(DefaultBodyLimit::max(crate::security::MAX_BODY_BYTES))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            automation::scoped_guard,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::security::guard,

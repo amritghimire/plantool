@@ -210,6 +210,11 @@ impl RunManager {
         implementation_mode: ImplementationMode,
         previous_run: Option<&Run>,
     ) -> anyhow::Result<Run> {
+        let _authority = session.authority.lock().unwrap_or_else(|e| e.into_inner());
+        anyhow::ensure!(
+            !session.external_owned(),
+            "session execution is owned externally; hosted launches are disabled"
+        );
         if session.state().plan_revision_pending
             && (stage_name == "implement" || previous_run.is_some_and(implementation_run))
         {
@@ -363,6 +368,7 @@ impl RunManager {
             }
         }
         session.upsert_run(run.clone(), |r| LiveEvent::RunStarted { run: r })?;
+        drop(_authority);
         if let Some(key) = &run.milestone_key {
             session.milestone_status(key, "building", &run)?;
         }

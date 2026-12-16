@@ -204,6 +204,8 @@ pub enum PauseRule {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Approval {
+    #[serde(default)]
+    pub authority: Option<crate::AutomationApproval>,
     pub sha: String,
     pub at: String,
     #[serde(default)]
@@ -331,6 +333,8 @@ pub struct Milestone {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct State {
     #[serde(default)]
+    pub automation: crate::AutomationState,
+    #[serde(default)]
     pub selected_milestone: Option<String>,
     #[serde(default)]
     pub milestones: Vec<Milestone>,
@@ -364,6 +368,7 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         State {
+            automation: crate::AutomationState::default(),
             selected_milestone: None,
             milestones: Vec::new(),
             pause_reason: None,

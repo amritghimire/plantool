@@ -53,6 +53,12 @@ async fn start(
     Json(body): Json<StartBody>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
     let s = resolve(&state, &format!("{repo}/{slug}"), None)?;
+    if s.external_owned() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "session execution is owned externally; hosted launches are disabled".into(),
+        ));
+    }
     let provider = Provider::parse(&body.provider)
         .ok_or_else(|| bad_request(format!("unknown provider {}", body.provider)))?;
     crate::providers::attachments::validate(

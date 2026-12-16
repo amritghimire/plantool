@@ -1,3 +1,4 @@
+import { AutomationPolicyPanel } from "./AutomationPolicyPanel";
 import { cn } from "../lib/cn";
 import { ReviewPreferences, VIEW_MODES } from "./ReviewPreferences";
 import { useConfirmation } from "../lib/confirmation";
@@ -841,6 +842,7 @@ export function SessionPage() {
         <div className="document-surface">
           {kind ? (
             <>
+              {kind === "plan" && docs.plan && <AutomationPolicyPanel sessionKey={key} planSha={docs.plan.sha} />}
               {kind === "plan" && docs.plan && (
                 <PlanRevisions
                   sessionKey={key}
