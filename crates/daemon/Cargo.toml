@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+hmac = "0.12"
+sha2.workspace = true
 base64 = "0.22"
 flate2 = "1"
 tar = "0.4"

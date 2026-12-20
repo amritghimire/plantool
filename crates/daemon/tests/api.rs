@@ -3012,3 +3012,163 @@ async fn hosted_history_prevents_external_ownership_claim() {
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(!s.external_owned());
 }
+
+#[tokio::test]
+async fn repository_grant_only_provisions_future_member_sessions() {
+    let h = harness();
+    let other = harness();
+    let app = &h.app;
+    async fn create(app: &axum::Router, repo: &Path, slug: &str) -> String {
+        let (_, created) = call(
+            app,
+            "POST",
+            "/api/sessions",
+            Some(json!({"slug":slug,"cwd":repo,"worktree":false})),
+            false,
+            "127.0.0.1",
+        )
+        .await;
+        created["session"]["key"].as_str().unwrap().to_owned()
+    }
+    let old = create(app, &h.repo, "earlier").await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let mut request = json!({"repository_id":42,"root":h.repo,"expected_revision":0,"enabled":true,"expires_at":now+3600});
+    let url = "/api/repository-grants";
+    assert_eq!(
+        call(app, "PUT", url, Some(request.clone()), false, "127.0.0.1")
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, grant) = call(app, "PUT", url, Some(request.clone()), true, "127.0.0.1").await;
+    assert_eq!(status, StatusCode::OK);
+    let token = grant["credential"].as_str().unwrap();
+    let body = json!({"repository_id":42,"revision":1,"request_id":"a".repeat(64)});
+    let foreign = create(app, &other.repo, "other").await;
+    for key in [old, foreign] {
+        assert!(!authority_call(
+            app,
+            "POST",
+            &format!("/api/sessions/{key}/provision"),
+            Some(body.clone()),
+            token
+        )
+        .await
+        .0
+        .is_success());
+    }
+    let mut children = Vec::new();
+    for slug in ["first", "second"] {
+        let key = create(app, &h.repo, slug).await;
+        let base = format!("/api/sessions/{key}");
+        let path = format!("{base}/provision");
+        let (status, child) = authority_call(app, "POST", &path, Some(body.clone()), token).await;
+        assert_eq!(status, StatusCode::OK);
+        let secret = child["credential"].as_str().unwrap();
+        let replay = authority_call(app, "POST", &path, Some(body.clone()), token)
+            .await
+            .1;
+        assert!(replay["credential"] == secret);
+        let mut conflict = body.clone();
+        conflict["request_id"] = json!("b".repeat(64));
+        assert!(!authority_call(app, "POST", &path, Some(conflict), token)
+            .await
+            .0
+            .is_success());
+        let live = h.state.registry.get_key(&key).unwrap();
+        let content = "# Plan\n- [ ] Write a file\n";
+        std::fs::write(live.store.dir.join("plan.md"), content).unwrap();
+        live.set_stage(
+            plantool_core::Stage::PlanReview,
+            plantool_core::Actor::Agent,
+        )
+        .unwrap();
+        let approval = json!({"plan_sha":plantool_core::sha256_hex(content),"policy_revision":1,"request_id":"approved"});
+        let (status, value) = authority_call(
+            app,
+            "POST",
+            &format!("{base}/automation-approval"),
+            Some(approval),
+            secret,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(value["ready_to_implement"], true);
+        assert!(!value.to_string().contains(token) && !value.to_string().contains(secret));
+        let auth = format!("{base}/authorization");
+        assert!(!authority_call(app, "GET", &auth, None, token)
+            .await
+            .0
+            .is_success());
+        children.push((auth, secret.to_owned()));
+    }
+    assert!(
+        !authority_call(app, "GET", &children[0].0, None, &children[1].1)
+            .await
+            .0
+            .is_success()
+    );
+    let file = h.state.config.home.join(".aos-grant-42.json");
+    let original = std::fs::read_to_string(&file).unwrap();
+    assert!(!original.contains(token));
+    let mut expired: Value = serde_json::from_str(&original).unwrap();
+    expired["expires_at"] = json!(now - 1);
+    std::fs::write(&file, expired.to_string()).unwrap();
+    assert!(
+        !authority_call(app, "GET", "/api/repository-grants/42", None, token)
+            .await
+            .0
+            .is_success()
+    );
+    assert!(
+        !authority_call(app, "GET", &children[0].0, None, &children[0].1)
+            .await
+            .0
+            .is_success()
+    );
+    std::fs::write(&file, original).unwrap();
+    assert_eq!(
+        authority_call(app, "GET", "/api/repository-grants/42", None, token)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert!(
+        !authority_call(app, "GET", "/api/repository-grants/43", None, token)
+            .await
+            .0
+            .is_success()
+    );
+    request["enabled"] = json!(false);
+    request["expected_revision"] = json!(1);
+    assert_eq!(
+        call(app, "PUT", url, Some(request), true, "127.0.0.1")
+            .await
+            .0,
+        StatusCode::OK
+    );
+    for (path, secret) in children {
+        assert!(!authority_call(app, "GET", &path, None, &secret)
+            .await
+            .0
+            .is_success());
+        assert_eq!(
+            call(app, "GET", &path, None, false, "127.0.0.1").await.1["ready_to_implement"],
+            false
+        );
+    }
+    let next = create(app, &h.repo, "next").await;
+    assert!(!authority_call(
+        app,
+        "POST",
+        &format!("/api/sessions/{next}/provision"),
+        Some(body),
+        token
+    )
+    .await
+    .0
+    .is_success());
+}

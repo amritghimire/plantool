@@ -1,4 +1,5 @@
 mod authority;
+pub mod grants;
 use crate::events::{LiveEvent, LiveMessage, NavTarget};
 use crate::git;
 use crate::store::{self, SessionStore};

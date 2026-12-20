@@ -25,6 +25,8 @@ pub struct CheckRequest {
 }
 #[derive(Serialize, Deserialize)]
 struct Capability {
+    #[serde(default)]
+    parent: Option<grants::Parent>,
     revision: u64,
     hash: String,
 }
@@ -44,6 +46,43 @@ impl LiveSession {
         r: PolicyRequest,
     ) -> Result<serde_json::Value, RegistryError> {
         let _guard = self.authority.lock().unwrap_or_else(|e| e.into_inner());
+        self.install_policy(r, None, None)
+    }
+    pub(super) fn install_child(
+        &self,
+        parent: grants::Parent,
+        child: String,
+    ) -> Result<serde_json::Value, RegistryError> {
+        if self.lock().state.automation.policies.last().is_some() {
+            let cap: Capability =
+                store::read_json(&self.store.dir.join(".automation-capability.json"))?
+                    .ok_or_else(|| rejected("missing capability"))?;
+            if cap.parent.as_ref() != Some(&parent) {
+                return Err(rejected("session already has a different policy"));
+            }
+            self.authenticate_automation(&child)?;
+            let mut view = self.automation_policy();
+            view["credential"] = serde_json::json!(child);
+            return Ok(view);
+        }
+        self.install_policy(
+            PolicyRequest {
+                expected_revision: 0,
+                actor_id: "agentic-os".into(),
+                label: "Agentic OS repository approval".into(),
+                external_owner: "agentic-os".into(),
+                enabled: true,
+            },
+            Some(parent),
+            Some(child),
+        )
+    }
+    fn install_policy(
+        &self,
+        r: PolicyRequest,
+        parent: Option<grants::Parent>,
+        child: Option<String>,
+    ) -> Result<serde_json::Value, RegistryError> {
         if r.actor_id.is_empty()
             || r.actor_id.len() > 64
             || !r
@@ -76,12 +115,15 @@ impl LiveSession {
             permissions: vec!["approve-plan".into()],
             at: plantool_core::now(),
         };
-        let credential = format!(
-            "pta_{}{}",
-            uuid::Uuid::new_v4().simple(),
-            uuid::Uuid::new_v4().simple()
-        );
+        let credential = child.unwrap_or_else(|| {
+            format!(
+                "pta_{}{}",
+                uuid::Uuid::new_v4().simple(),
+                uuid::Uuid::new_v4().simple()
+            )
+        });
         let capability = Capability {
+            parent,
             revision: policy.revision,
             hash: plantool_core::sha256_hex(&credential),
         };
@@ -111,6 +153,9 @@ impl LiveSession {
         let cap: Capability =
             crate::store::read_json(&self.store.dir.join(".automation-capability.json"))?
                 .ok_or_else(|| rejected("automation credential unavailable"))?;
+        if let Some(parent) = &cap.parent {
+            self.validate_parent(parent, &g.session)?;
+        }
         let actual = plantool_core::sha256_hex(credential);
         let different = actual
             .bytes()
@@ -133,6 +178,19 @@ impl LiveSession {
         let approval = g.state.automation.approvals.last();
         let blockers = plantool_core::review::owner_blockers(&g.state.comments);
         let mut reasons = Vec::new();
+        if let Some(policy) = policy {
+            let cap: Option<Capability> =
+                store::read_json(&self.store.dir.join(".automation-capability.json"))?;
+            if !cap.is_some_and(|cap| {
+                cap.revision == policy.revision
+                    && cap
+                        .parent
+                        .as_ref()
+                        .is_none_or(|p| self.validate_parent(p, &g.session).is_ok())
+            }) {
+                reasons.push("repository authority unavailable");
+            }
+        }
         if !policy.is_some_and(|p| p.enabled) {
             reasons.push("automation policy unavailable or revoked");
         }
@@ -170,6 +228,7 @@ impl LiveSession {
         credential: &str,
         r: ApprovalRequest,
     ) -> Result<serde_json::Value, RegistryError> {
+        let _grant = grants::GRANTS.lock().unwrap();
         let _guard = self.authority.lock().unwrap_or_else(|e| e.into_inner());
         self.authenticate_automation(credential)?;
         self.capture_doc(DocKind::Plan)?;
@@ -262,6 +321,7 @@ impl LiveSession {
         credential: &str,
         r: CheckRequest,
     ) -> Result<serde_json::Value, RegistryError> {
+        let _grant = grants::GRANTS.lock().unwrap();
         let _guard = self.authority.lock().unwrap_or_else(|e| e.into_inner());
         self.authenticate_automation(credential)?;
         let v = self.authorization()?;

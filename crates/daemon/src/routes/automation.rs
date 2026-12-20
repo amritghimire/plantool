@@ -13,6 +13,9 @@ use plantool_core::Actor;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/repository-grants/{id}", get(inspect))
+        .route("/repository-grants", axum::routing::put(grant))
+        .route("/sessions/{repo}/{slug}/provision", post(provision))
         .route(
             "/sessions/{repo}/{slug}/automation-policy",
             get(policy).put(set_policy),
@@ -20,6 +23,39 @@ pub fn routes() -> Router<AppState> {
         .route("/sessions/{repo}/{slug}/automation-approval", post(approve))
         .route("/sessions/{repo}/{slug}/authorization", get(authorization))
         .route("/sessions/{repo}/{slug}/authorization/check", post(check))
+}
+async fn inspect(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    Ok(Json(crate::registry::grants::inspect(
+        &state.config.home,
+        id,
+        credential(&headers)?,
+    )?))
+}
+async fn grant(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<crate::registry::grants::GrantRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if actor_from(&headers, &state) != Actor::Human {
+        return Err(ApiError(StatusCode::FORBIDDEN, "owner required".into()));
+    }
+    Ok(Json(crate::registry::grants::change_grant(
+        &state.config.home,
+        body,
+    )?))
+}
+async fn provision(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((repo, slug)): Path<(String, String)>,
+    Json(body): Json<crate::registry::grants::ProvisionRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let s = resolve(&state, &format!("{repo}/{slug}"), None)?;
+    Ok(Json(s.provision(credential(&headers)?, body)?))
 }
 fn credential(headers: &HeaderMap) -> Result<&str, ApiError> {
     headers
@@ -110,6 +146,18 @@ pub async fn scoped_guard(
             .split('/')
             .filter(|p| !p.is_empty())
             .collect::<Vec<_>>();
+        if matches!(parts.as_slice(), ["api", "sessions", _, _, "provision"])
+            && req.method() == "POST"
+            && credential(req.headers()).is_ok_and(|t| t.starts_with("ptr_"))
+        {
+            return next.run(req).await;
+        }
+        if matches!(parts.as_slice(), ["api", "repository-grants", _])
+            && req.method() == "GET"
+            && credential(req.headers()).is_ok_and(|t| t.starts_with("ptr_"))
+        {
+            return next.run(req).await;
+        }
         let allowed = parts.len() >= 5
             && parts[0] == "api"
             && parts[1] == "sessions"
