@@ -25,6 +25,7 @@ for line in sys.stdin:
   tool={'toolCallId':'c1','kind':'execute','title':'touch x','rawInput':{'CommandLine':'touch x'}}
   update(sessionUpdate='tool_call',**tool)
   out({'id':'p1','method':'session/request_permission','params':{'toolCall':tool,'options':[{'optionId':'yes','name':'Allow','kind':'allow_once'},{'optionId':'no','name':'Deny','kind':'reject_once'}]}})
+  if text=='drop': out({'id':prompt,'result':{'stopReason':'end_turn'}})
  elif m=='session/cancel': out({'id':prompt,'result':{'stopReason':'cancelled'}})
  elif m is None:
   update(sessionUpdate='tool_call_update',toolCallId='c1',status='completed',content=[{'type':'content','content':{'type':'text','text':'ran'}}])
@@ -142,6 +143,10 @@ async fn asks_for_permission_and_sends_the_answer_back() {
         .unwrap();
     let rest = run.until(turn_done).await;
     assert_eq!(replies(&rest), ["no"]);
+    assert_eq!(
+        calls(dir.path(), "session/set_mode")[0]["params"]["modeId"],
+        "default"
+    );
     assert!(rest.iter().any(|e| matches!(e, ProviderEvent::ActivityComplete { output, .. } if output.as_deref() == Some("ran"))));
     run.stop().await;
 }
@@ -173,6 +178,17 @@ async fn allow_all_answers_requests_itself_and_delivers_images() {
     );
     let prompt = &calls(dir.path(), "session/prompt")[0]["params"]["prompt"];
     assert_eq!(prompt[1]["mimeType"], "image/png");
+}
+
+#[tokio::test]
+async fn a_request_left_open_is_resolved_when_the_turn_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut run = start(dir.path(), |opts| opts.prompt = "drop".into());
+    let events = run.until(turn_done).await;
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, ProviderEvent::RequestResolved { .. })));
+    run.stop().await;
 }
 
 #[tokio::test]

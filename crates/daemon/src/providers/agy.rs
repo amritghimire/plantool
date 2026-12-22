@@ -118,6 +118,12 @@ impl Rpc {
             )
             .await?;
         }
+        // Set even for Ask: agy may start in another mode, and a refusal must stop the run.
+        self.call(
+            "session/set_mode",
+            json!({ "sessionId": session, "modeId": mode_id(opts.permission_mode) }),
+        )
+        .await?;
         Ok(session)
     }
 }
@@ -286,7 +292,7 @@ pub async fn run(
     user_message(&sink, "prompt".into(), opts.prompt.clone()).await;
     let mut queued = vec![opts.prompt.clone()];
     let mut mode = opts.permission_mode;
-    let mut sent_mode = PermissionMode::Ask;
+    let mut sent_mode = opts.permission_mode;
     let mut turn = 0usize;
     let mut active: Option<u64> = None;
     let mut pending: HashMap<String, Pending> = HashMap::new();
@@ -320,7 +326,7 @@ pub async fn run(
     status(&sink, "antigravity session ready".into(), None).await;
 
     loop {
-        if mode_id(mode) != mode_id(sent_mode) || (turn == 0 && opts.resume.is_some()) {
+        if mode_id(mode) != mode_id(sent_mode) {
             rpc.send(
                 "session/set_mode",
                 json!({ "sessionId": session, "modeId": mode_id(mode) }),
@@ -401,7 +407,9 @@ pub async fn run(
                     },
                     None if active.is_some_and(|id| v["id"] == id) => {
                         active = None;
-                        pending.clear();
+                        for (request_id, _) in pending.drain() {
+                            emit(&sink, ProviderEvent::RequestResolved { request_id }).await;
+                        }
                         reply.finish(&sink).await;
                         let (status, error) = match (v.get("error"), v.pointer("/result/stopReason").and_then(Value::as_str)) {
                             (Some(error), _) => ("failed", Some(rpc_error(error))),

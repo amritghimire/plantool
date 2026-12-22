@@ -223,7 +223,7 @@ fn cli_output(
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(
-                    "Version check timed out. Check the CLI in your terminal, then Re-check."
+                    "The CLI did not answer in time. Check the CLI in your terminal, then Re-check."
                         .into(),
                 );
             }
