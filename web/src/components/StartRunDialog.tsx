@@ -145,7 +145,7 @@ export function StartRunDialog({ stage: initialStage, sessionKey, runs, resumeId
         <label>
           Provider
           <select value={provider} disabled={!!resumeTarget} onChange={(e) => { setProvider(e.target.value); setModel(savedAgentSetting(e.target.value, "model")); setEffort(savedAgentSetting(e.target.value, "effort")); }}>
-            {(providers ?? [{ id: "claude", available: true, models: [] }, { id: "codex", available: true, models: [] }, { id: "copilot", available: true, models: [] }, { id: "ollama", available: true, models: [] }, { id: "opencode", available: true, models: [] }]).map((p) => (
+            {(providers ?? [{ id: "claude", available: true, models: [] }, { id: "codex", available: true, models: [] }, { id: "agy", available: true, models: [] }, { id: "copilot", available: true, models: [] }, { id: "ollama", available: true, models: [] }, { id: "opencode", available: true, models: [] }]).map((p) => (
               <option key={p.id} value={p.id} disabled={!p.available}>
                 {providerLabel(p.id)}
                 {p.version ? ` ${p.version}` : ""}
@@ -245,6 +245,7 @@ export function StartRunDialog({ stage: initialStage, sessionKey, runs, resumeId
           {current && current.models.length > 0 ? (
             <select value={model} onChange={(e) => setModel(e.target.value)}>
               {provider !== "ollama" && <option value="">default</option>}
+              {model && !current.models.some((m) => m.id === model) && <option value={model}>{model}</option>}
               {current.models.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.label}

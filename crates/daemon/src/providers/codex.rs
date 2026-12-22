@@ -1,10 +1,12 @@
 use super::{
-    emit, EventSink, InputQuestion, PermissionOption, ProviderEvent, RunInput, RunOptions,
+    emit, EventSink, InputQuestion, ModelOption, PermissionOption, ProviderEvent, RunInput,
+    RunOptions,
 };
 use anyhow::Context;
 use plantool_core::PermissionMode;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, Command};
@@ -14,6 +16,32 @@ const COMMAND_APPROVAL: &str = "item/commandExecution/requestApproval";
 const FILE_APPROVAL: &str = "item/fileChange/requestApproval";
 const PERMISSIONS_APPROVAL: &str = "item/permissions/requestApproval";
 const REQUEST_USER_INPUT: &str = "item/tool/requestUserInput";
+
+// Codex refreshes this catalog itself whenever it runs.
+pub fn models() -> Vec<ModelOption> {
+    std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".codex")))
+        .and_then(|dir| std::fs::read(dir.join("models_cache.json")).ok())
+        .map(|raw| listed_models(&raw))
+        .unwrap_or_default()
+}
+
+fn listed_models(raw: &[u8]) -> Vec<ModelOption> {
+    let cache: Value = serde_json::from_slice(raw).unwrap_or_default();
+    cache["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["visibility"] == "list")
+        .filter_map(|m| {
+            Some(ModelOption {
+                id: m["slug"].as_str()?.into(),
+                label: m["display_name"].as_str()?.into(),
+            })
+        })
+        .collect()
+}
 
 struct Rpc {
     stdin: ChildStdin,
@@ -520,4 +548,17 @@ pub async fn run(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skips_models_codex_hides() {
+        let raw = br#"{"models":[{"slug":"a","display_name":"A","visibility":"list"},{"slug":"b","display_name":"B","visibility":"hide"}]}"#;
+        let ids: Vec<_> = listed_models(raw).into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["a"]);
+        assert!(listed_models(b"not json").is_empty());
+    }
 }

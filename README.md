@@ -23,7 +23,7 @@ changes in [difftool](https://github.com/skshetry/difftool) or your `git difftoo
 - **A brief per session.** `plantool new <slug> --brief "…"` (or edit it in the sidebar) says what
   to research or build. It is rendered into every stage prompt, and the browser shows the prompt to
   paste with a copy button while a document is still missing.
-- **Hosted runs.** Start Claude Code, Codex, GitHub Copilot CLI, or OpenCode with a local Ollama model from the browser. The transcript streams into the page; Claude Code and Codex also show permission prompts. Or run your agent in a terminal and let it use the CLI.
+- **Hosted runs.** Start Claude Code, Codex, Antigravity, GitHub Copilot CLI, or OpenCode with a local Ollama model from the browser. The transcript streams into the page; Claude Code, Codex and Antigravity also show permission prompts. Or run your agent in a terminal and let it use the CLI.
 - **Human-only approval.** `approved` and `done` can only be set from the browser. There is no CLI
   command for them.
 - One self-contained binary, no Node at runtime.
@@ -78,7 +78,7 @@ Or download the archive for your platform from the
 binary and put it on your `PATH`. Upgrade later with `plantool update`, which verifies the
 release checksum before swapping the binary.
 
-For hosted runs you need `claude` (Claude Code 2.1+), `codex`, and/or `copilot` on your `PATH`. For Ollama runs, start Ollama, install `opencode`, and pull a model. The model picker reads the installed models from Ollama. Choose Auto or Allow all permissions for Ollama stage runs so OpenCode can run the session commands. Ask agent can attach files up to 10 MB each and lets you choose a live run, resume a stopped run, or start a new one with a model and reasoning effort. Copilot and OpenCode run in programmatic mode; tool approval prompts are unavailable in those modes. difftool is
+For hosted runs you need `claude` (Claude Code 2.1+), `codex`, `agy` (Antigravity CLI), and/or `copilot` on your `PATH`. For Ollama runs, start Ollama, install `opencode`, and pull a model. The model picker reads the installed models from Ollama. Choose Auto or Allow all permissions for Ollama stage runs so OpenCode can run the session commands. Ask agent can attach files up to 10 MB each and lets you choose a live run, resume a stopped run, or start a new one with a model and reasoning effort. Copilot and OpenCode run in programmatic mode; tool approval prompts are unavailable in those modes. difftool is
 optional and used for the change review when present.
 
 ## How a session moves
@@ -104,7 +104,7 @@ approve straight away. In that case the agent first writes a task list to
 | `plantool new <slug> [--brief <text> \| --brief-file <path>] [--repo <path>] [--worktree] [--base <branch>] [--mirror]` | Create or reopen a session for the git checkout containing the current directory, and print the prompt for the next stage |
 | `plantool list [--repo .] [--stage <s>]` | The inbox. The browser's list page has a **New session** button with your recent repositories to pick from |
 | `plantool open <ref>` | Open a session in the browser |
-| `plantool research\|plan\|implement <ref> [--provider claude\|codex\|copilot\|ollama] [--model <m>] [--permission ask\|accept-edits\|auto\|allow-all] [--no-worktree] [--resume <run\|last>] [--step-by-step]` | Start a hosted run; implement runs work in a git worktree unless told otherwise; `--resume` continues an earlier run's provider session with its context. Ollama requires `--model`. |
+| `plantool research\|plan\|implement <ref> [--provider claude\|codex\|agy\|copilot\|ollama] [--model <m>] [--permission ask\|accept-edits\|auto\|allow-all] [--no-worktree] [--resume <run\|last>] [--step-by-step]` | Start a hosted run; implement runs work in a git worktree unless told otherwise; `--resume` continues an earlier run's provider session with its context. Ollama requires `--model`. |
 | `plantool critique <ref>` | Have an agent critically review the research or plan and post findings as anchored comments (also the "Review with agent" button) |
 | `plantool changes <ref>` | Open the change review in difftool or `git difftool` |
 | `plantool status [stale\|<stage>\|<text>]` | Progress from the plan's checkboxes |
@@ -236,7 +236,7 @@ comments in difftool.
 Idle hosted runs stop after `plantool.idleMinutes` (30 by default; 0 disables this) and keep
 provider context. Owner feedback resumes an idle-stopped run. Stopped runs have a Resume action.
 Reconnect reloads state; a disconnected tab says its view may be stale. Activity and review
-markers help you return after a break. Setup checks Claude and Codex sign-in; Copilot has no
+markers help you return after a break. Setup checks Claude, Codex and Antigravity sign-in; Copilot has no
 noninteractive status command, so its sign-in status is shown as unverified unless a token
 is available. Use the setup command and Re-check, or copy the prompt into a terminal agent.
 
@@ -256,4 +256,4 @@ If the daemon cannot bind its port, run `plantool daemon status` and check which
 it, or start plantool with `PLANTOOL_PORT` set to a free local port. The browser reconnects
 and reloads state after a dropped connection. After a restart, stopped agent runs offer Resume.
 Copilot does not expose a sign-in status command: setup reports that sign-in is unverified
-and offers `copilot login`. Claude and Codex use their CLI status commands with bounded checks.
+and offers `copilot login`. Claude and Codex use their CLI status commands, and Antigravity its model list, with bounded checks.

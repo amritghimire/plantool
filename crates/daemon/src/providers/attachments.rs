@@ -116,7 +116,7 @@ fn image_bytes(
 
 pub fn validate(text: &str, roots: &[PathBuf], provider: Provider) -> anyhow::Result<()> {
     let files = parse(text, roots)?;
-    if matches!(provider, Provider::Codex | Provider::Claude) {
+    if matches!(provider, Provider::Codex | Provider::Claude | Provider::Agy) {
         for file in files {
             image_bytes(&file, provider)?;
         }
@@ -129,6 +129,16 @@ pub fn codex_input(text: &str, roots: &[PathBuf]) -> anyhow::Result<Vec<Value>> 
     for file in parse(text, roots)? {
         if image_bytes(&file, Provider::Codex)?.is_some() {
             content.push(json!({ "type": "localImage", "path": file.path }));
+        }
+    }
+    Ok(content)
+}
+
+pub fn acp_prompt(text: &str, roots: &[PathBuf]) -> anyhow::Result<Vec<Value>> {
+    let mut content = vec![json!({ "type": "text", "text": text })];
+    for file in parse(text, roots)? {
+        if let Some((bytes, mime)) = image_bytes(&file, Provider::Agy)? {
+            content.push(json!({ "type": "image", "mimeType": mime, "data": base64::engine::general_purpose::STANDARD.encode(bytes) }));
         }
     }
     Ok(content)

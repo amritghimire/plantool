@@ -1,4 +1,4 @@
-use super::{emit, EventSink, ProviderEvent, RunInput, RunOptions};
+use super::{emit, EventSink, ModelOption, ProviderEvent, RunInput, RunOptions};
 use anyhow::Context;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -8,8 +8,53 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
-pub const DEFAULT_MODEL: &str = "claudeAgent:claude-opus-5-5";
+const FALLBACK_MODEL: &str = "claudeAgent:claude-opus-5-5";
 const STOP_MODEL: &str = "claudeAgent:claude-haiku-5-5";
+
+#[derive(Deserialize)]
+struct ModelCache {
+    enabled: bool,
+    models: Vec<CachedModel>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CachedModel {
+    slug: String,
+    name: String,
+    #[serde(default)]
+    is_default: bool,
+}
+
+// shortcut: the t3 CLI cannot list models, so this reads the cache T3 Code refreshes on launch.
+// Replace once the CLI has a models command.
+pub fn models() -> Vec<ModelOption> {
+    std::env::var_os("T3CODE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".t3")))
+        .map(|base| cached_models(&base.join("caches")))
+        .unwrap_or_default()
+}
+
+// T3's default model comes first, so callers can use the first entry as the default.
+fn cached_models(dir: &Path) -> Vec<ModelOption> {
+    let mut out = Vec::new();
+    for (instance, prefix) in [("claudeAgent", ""), ("codex", "Codex ")] {
+        let Some(mut cache) = std::fs::read(dir.join(format!("{instance}.json")))
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<ModelCache>(&raw).ok())
+            .filter(|cache| cache.enabled)
+        else {
+            continue;
+        };
+        cache.models.sort_by_key(|m| !m.is_default);
+        out.extend(cache.models.into_iter().map(|m| ModelOption {
+            id: format!("{instance}:{}", m.slug),
+            label: format!("{prefix}{}", m.name),
+        }));
+    }
+    out
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -200,7 +245,11 @@ pub async fn run(
                 (id.clone(), before)
             }
             None => {
-                let model = opts.model.as_deref().unwrap_or(DEFAULT_MODEL);
+                let model = opts
+                    .model
+                    .clone()
+                    .or_else(|| models().into_iter().next().map(|m| m.id))
+                    .unwrap_or_else(|| FALLBACK_MODEL.into());
                 let (instance, model) = model.split_once(':').with_context(|| {
                     format!("T3 model `{model}` must look like `claudeAgent:claude-opus-5-5`")
                 })?;
@@ -275,5 +324,42 @@ pub async fn run(
             },
         )
         .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_enabled_cached_models_with_the_default_first() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(cached_models(dir.path()).is_empty());
+        let claude = dir.path().join("claudeAgent.json");
+        let codex = dir.path().join("codex.json");
+        std::fs::write(&claude, r#"{"enabled":true,"models":[{"slug":"old","name":"Claude Old"},{"slug":"new","name":"Claude New","isDefault":true}]}"#).unwrap();
+        std::fs::write(
+            &codex,
+            r#"{"enabled":true,"models":[{"slug":"gpt","name":"GPT"}]}"#,
+        )
+        .unwrap();
+        let list = |dir| {
+            cached_models(dir)
+                .into_iter()
+                .map(|m| (m.id, m.label))
+                .collect::<Vec<_>>()
+        };
+        let pair = |id: &str, label: &str| (id.to_string(), label.to_string());
+        assert_eq!(
+            list(dir.path()),
+            [
+                pair("claudeAgent:new", "Claude New"),
+                pair("claudeAgent:old", "Claude Old"),
+                pair("codex:gpt", "Codex GPT"),
+            ]
+        );
+        std::fs::write(&codex, r#"{"enabled":false,"models":[]}"#).unwrap();
+        std::fs::write(&claude, "not json").unwrap();
+        assert!(cached_models(dir.path()).is_empty());
     }
 }

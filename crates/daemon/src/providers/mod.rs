@@ -1,3 +1,4 @@
+pub mod agy;
 pub mod attachments;
 pub mod claude;
 pub mod codex;
@@ -135,6 +136,7 @@ pub async fn run_provider(
     match provider {
         Provider::Claude => claude::run(opts, input, sink).await,
         Provider::Codex => codex::run(opts, input, sink).await,
+        Provider::Agy => agy::run(opts, input, sink).await,
         Provider::Copilot => copilot::run(opts, input, sink).await,
         Provider::Ollama => opencode::run(opts, input, sink).await,
         Provider::T3 => t3::run(opts, input, sink).await,
@@ -163,6 +165,7 @@ pub fn executable_for(provider: Provider) -> Option<PathBuf> {
     let var = match provider {
         Provider::Claude => "PLANTOOL_CLAUDE_PATH",
         Provider::Codex => "PLANTOOL_CODEX_PATH",
+        Provider::Agy => "PLANTOOL_AGY_PATH",
         Provider::Copilot => "PLANTOOL_COPILOT_PATH",
         Provider::Ollama => "PLANTOOL_OPENCODE_PATH",
         Provider::Opencode => "PLANTOOL_OPENCODE_PATH",
@@ -185,14 +188,31 @@ pub fn executable_for(provider: Provider) -> Option<PathBuf> {
 }
 
 fn probe_version(exe: &std::path::Path) -> Result<String, String> {
+    let out = cli_output(exe, &["--version"], CLI_TIMEOUT)?;
+    Ok(out.lines().next().unwrap_or("").trim().to_string())
+}
+
+const CLI_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+fn cli_output(
+    exe: &std::path::Path,
+    args: &[&str],
+    timeout: std::time::Duration,
+) -> Result<String, String> {
     let mut child = std::process::Command::new(exe)
-        .arg("--version")
+        .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| e.to_string())?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    // Drain stdout while waiting: a full pipe would keep the CLI from exiting.
+    let mut stdout = child.stdout.take().ok_or("no stdout")?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        std::io::Read::read_to_end(&mut stdout, &mut buf).map(|_| buf)
+    });
+    let deadline = std::time::Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
@@ -203,7 +223,7 @@ fn probe_version(exe: &std::path::Path) -> Result<String, String> {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(
-                    "Version check timed out. Check the CLI in your terminal, then Re-check."
+                    "The CLI did not answer in time. Check the CLI in your terminal, then Re-check."
                         .into(),
                 );
             }
@@ -213,8 +233,25 @@ fn probe_version(exe: &std::path::Path) -> Result<String, String> {
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
-    let s = String::from_utf8_lossy(&out.stdout);
-    Ok(s.lines().next().unwrap_or("").trim().to_string())
+    let stdout = reader
+        .join()
+        .map_err(|_| "could not read CLI output")?
+        .map_err(|e| e.to_string())?;
+    Ok(String::from_utf8_lossy(&stdout).into_owned())
+}
+
+// shortcut: Copilot has no models command, so this reads the list in `copilot help config`.
+// Replace once the CLI has one.
+fn copilot_models(help: &str) -> Vec<ModelOption> {
+    help.lines()
+        .skip_while(|line| !line.trim_start().starts_with("`model`:"))
+        .skip(1)
+        .map_while(|line| line.trim().strip_prefix("- \"")?.strip_suffix('"'))
+        .map(|id| ModelOption {
+            id: id.into(),
+            label: id.into(),
+        })
+        .collect()
 }
 
 fn probe_auth(provider: Provider, executable: &std::path::Path) -> Result<bool, String> {
@@ -281,151 +318,159 @@ fn probe_auth(provider: Provider, executable: &std::path::Path) -> Result<bool, 
 }
 
 pub fn discover() -> Vec<ProviderInfo> {
-    let mut out = Vec::new();
-    for (p, id) in [
-        (Provider::Claude, "claude"),
-        (Provider::Codex, "codex"),
-        (Provider::Copilot, "copilot"),
-        (Provider::Ollama, "ollama"),
-        (Provider::Opencode, "opencode"),
-        (Provider::T3, "t3"),
-    ] {
-        // T3 is an opt-in integration: hide it instead of listing it as missing.
-        if p == Provider::T3 && executable_for(p).is_none() {
-            continue;
-        }
-        let models = match p {
-            Provider::Claude => vec![
-                ModelOption {
-                    id: "claude-fable-5-1".into(),
-                    label: "Fable 5.1".into(),
-                },
-                ModelOption {
-                    id: "claude-opus-5-5".into(),
-                    label: "Opus 5.5".into(),
-                },
-                ModelOption {
-                    id: "claude-sonnet-5".into(),
-                    label: "Sonnet 5".into(),
-                },
-                ModelOption {
-                    id: "claude-haiku-4-5-20251001".into(),
-                    label: "Haiku 4.5".into(),
-                },
-            ],
-            Provider::T3 => [
-                (t3::DEFAULT_MODEL, "Claude Opus 5.5"),
-                ("claudeAgent:claude-sonnet-5-5", "Claude Sonnet 5.5"),
-                ("claudeAgent:claude-fable-5-1", "Claude Fable 5.1"),
-                ("claudeAgent:claude-haiku-5-5", "Claude Haiku 5.5"),
-                ("codex:gpt-6.1-sol", "Codex GPT-6.1 Sol"),
-                ("codex:gpt-6.1-terra", "Codex GPT-6.1 Terra"),
-                ("codex:gpt-6-luna", "Codex GPT-6 Luna"),
-            ]
+    // Each check waits on a CLI, so run them side by side.
+    std::thread::scope(|scope| {
+        let checks: Vec<_> = PROVIDERS
             .into_iter()
-            .map(|(id, label)| ModelOption {
-                id: id.into(),
-                label: label.into(),
-            })
-            .collect(),
-            _ => Vec::new(),
-        };
-        if p == Provider::Ollama {
-            let endpoint = ollama_base_url();
-            let server = ollama_models();
-            let opencode = executable_for(p).and_then(|exe| probe_version(&exe).ok());
-            out.push(match (server, opencode) {
-                (Ok(models), Some(version)) if !models.is_empty() => ProviderInfo {
-                    id,
-                    available: true,
-                    version: Some(version),
-                    error: None,
-                    models,
-                },
-                (Ok(_), Some(version)) => ProviderInfo {
-                    id,
-                    available: false,
-                    version: Some(version),
-                    error: Some(
-                        "No Ollama models are installed. Pull a model with `ollama pull <model>`."
-                            .into(),
-                    ),
-                    models: Vec::new(),
-                },
-                (Err(error), _) => ProviderInfo {
-                    id,
-                    available: false,
-                    version: None,
-                    error: Some(format!("Ollama is unavailable at {endpoint}: {error}")),
-                    models: Vec::new(),
-                },
-                (_, None) => ProviderInfo {
-                    id,
-                    available: false,
-                    version: None,
-                    error: Some("OpenCode CLI is required for Ollama hosted runs".into()),
-                    models: Vec::new(),
-                },
-            });
-            continue;
-        }
-        let mut info = match executable_for(p) {
-            None => ProviderInfo {
+            .map(|p| scope.spawn(move || inspect(p)))
+            .collect();
+        checks
+            .into_iter()
+            .filter_map(|check| check.join().ok().flatten())
+            .collect()
+    })
+}
+
+const PROVIDERS: [Provider; 7] = [
+    Provider::Claude,
+    Provider::Codex,
+    Provider::Agy,
+    Provider::Copilot,
+    Provider::Ollama,
+    Provider::Opencode,
+    Provider::T3,
+];
+
+fn inspect(p: Provider) -> Option<ProviderInfo> {
+    let id = p.as_str();
+    // T3 is an opt-in integration: hide it instead of listing it as missing.
+    if p == Provider::T3 && executable_for(p).is_none() {
+        return None;
+    }
+    let models = match p {
+        // Claude Code resolves these aliases to the latest version of each model.
+        Provider::Claude => [
+            ("fable", "Fable (latest)"),
+            ("opus", "Opus (latest)"),
+            ("sonnet", "Sonnet (latest)"),
+            ("haiku", "Haiku (latest)"),
+        ]
+        .into_iter()
+        .map(|(id, label)| ModelOption {
+            id: id.into(),
+            label: label.into(),
+        })
+        .collect(),
+        Provider::Codex => codex::models(),
+        Provider::Copilot => executable_for(p)
+            .and_then(|exe| cli_output(&exe, &["help", "config"], CLI_TIMEOUT).ok())
+            .map(|help| copilot_models(&help))
+            .unwrap_or_default(),
+        Provider::T3 => t3::models(),
+        _ => Vec::new(),
+    };
+    if p == Provider::Ollama {
+        let endpoint = ollama_base_url();
+        let server = ollama_models();
+        let opencode = executable_for(p).and_then(|exe| probe_version(&exe).ok());
+        return Some(match (server, opencode) {
+            (Ok(models), Some(version)) if !models.is_empty() => ProviderInfo {
+                id,
+                available: true,
+                version: Some(version),
+                error: None,
+                models,
+            },
+            (Ok(_), Some(version)) => ProviderInfo {
+                id,
+                available: false,
+                version: Some(version),
+                error: Some(
+                    "No Ollama models are installed. Pull a model with `ollama pull <model>`."
+                        .into(),
+                ),
+                models: Vec::new(),
+            },
+            (Err(error), _) => ProviderInfo {
                 id,
                 available: false,
                 version: None,
-                error: Some(format!("{id} is not on PATH")),
+                error: Some(format!("Ollama is unavailable at {endpoint}: {error}")),
+                models: Vec::new(),
+            },
+            (_, None) => ProviderInfo {
+                id,
+                available: false,
+                version: None,
+                error: Some("OpenCode CLI is required for Ollama hosted runs".into()),
+                models: Vec::new(),
+            },
+        });
+    }
+    let mut info = match executable_for(p) {
+        None => ProviderInfo {
+            id,
+            available: false,
+            version: None,
+            error: Some(format!("{id} is not on PATH")),
+            models,
+        },
+        Some(exe) => match probe_version(&exe) {
+            Ok(v) => ProviderInfo {
+                id,
+                available: p != Provider::Opencode,
+                version: Some(v),
+                error: if p == Provider::Opencode {
+                    Some("opencode hosting is not available yet; use it from your terminal with `plantool skill`".into())
+                } else {
+                    None
+                },
                 models,
             },
-            Some(exe) => match probe_version(&exe) {
-                Ok(v) => ProviderInfo {
-                    id,
-                    available: p != Provider::Opencode,
-                    version: Some(v),
-                    error: if p == Provider::Opencode {
-                        Some("opencode hosting is not available yet; use it from your terminal with `plantool skill`".into())
-                    } else {
-                        None
-                    },
-                    models,
-                },
-                Err(e) => ProviderInfo {
-                    id,
-                    available: false,
-                    version: None,
-                    error: Some(e),
-                    models,
-                },
+            Err(e) => ProviderInfo {
+                id,
+                available: false,
+                version: None,
+                error: Some(e),
+                models,
             },
-        };
-        if info.available {
-            if let Some(executable) = executable_for(p) {
-                match probe_auth(p, &executable) {
-                    Ok(true) => {}
-                    Ok(false) if p == Provider::T3 => {
+        },
+    };
+    if info.available {
+        if let Some(executable) = executable_for(p) {
+            let signed_in = if p == Provider::Agy {
+                // Listing models needs a sign-in, so it answers both questions.
+                agy::models(&executable).map(|models| {
+                    info.models = models;
+                    true
+                })
+            } else {
+                probe_auth(p, &executable)
+            };
+            match signed_in {
+                Ok(true) => {}
+                Ok(false) if p == Provider::T3 => {
+                    info.available = false;
+                    info.error =
+                        Some("T3 Code is not running. Open T3 Code, then Re-check.".into());
+                }
+                Ok(false) => {
+                    info.available = false;
+                    info.error = Some(format!(
+                        "Not signed in. Run `{id} {}login` and Re-check.",
+                        if p == Provider::Claude { "auth " } else { "" }
+                    ));
+                }
+                Err(error) => {
+                    info.error = Some(error);
+                    if p != Provider::Copilot {
                         info.available = false;
-                        info.error =
-                            Some("T3 Code is not running. Open T3 Code, then Re-check.".into());
-                    }
-                    Ok(false) => {
-                        info.available = false;
-                        info.error = Some(format!(
-                            "Not signed in. Run `{id} {}login` and Re-check.",
-                            if p == Provider::Claude { "auth " } else { "" }
-                        ));
-                    }
-                    Err(error) => {
-                        info.error = Some(error);
-                        if p != Provider::Copilot {
-                            info.available = false;
-                        }
                     }
                 }
             }
         }
-        out.push(info);
     }
-    out
+    Some(info)
 }
 
 pub fn ollama_base_url() -> String {
@@ -493,4 +538,28 @@ pub fn shorten(s: &str, max: usize) -> String {
         out.push('…');
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_cli_output_larger_than_a_pipe() {
+        let out = cli_output(
+            std::path::Path::new("/bin/sh"),
+            &["-c", "head -c 200000 /dev/zero | tr '\\0' x"],
+            CLI_TIMEOUT,
+        );
+        assert_eq!(out.unwrap().len(), 200_000);
+    }
+
+    #[test]
+    fn reads_only_the_model_list_from_copilot_help() {
+        let help = "  `mode`: mode.\n    - \"plan\"\n\n  `model`: AI model.\n    - \"claude-a\"\n    - \"gpt-b\"\n\n  `theme`: theme.\n    - \"dark\"\n";
+        let ids: Vec<_> = copilot_models(help).into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["claude-a", "gpt-b"]);
+        assert!(copilot_models("no list here").is_empty());
+    }
 }
