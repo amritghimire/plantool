@@ -401,6 +401,7 @@ pub struct DocRevision {
 pub enum Provider {
     Claude,
     Codex,
+    Agy,
     Copilot,
     Ollama,
     Opencode,
@@ -412,6 +413,7 @@ impl Provider {
         match self {
             Provider::Claude => "claude",
             Provider::Codex => "codex",
+            Provider::Agy => "agy",
             Provider::Copilot => "copilot",
             Provider::Ollama => "ollama",
             Provider::Opencode => "opencode",
@@ -423,6 +425,7 @@ impl Provider {
         match s {
             "claude" => Some(Provider::Claude),
             "codex" => Some(Provider::Codex),
+            "agy" => Some(Provider::Agy),
             "copilot" => Some(Provider::Copilot),
             "ollama" => Some(Provider::Ollama),
             "opencode" => Some(Provider::Opencode),
