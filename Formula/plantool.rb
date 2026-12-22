@@ -1,28 +1,28 @@
 class Plantool < Formula
   desc "Research, plan and implement with your coding agent, reviewed in the browser"
   homepage "https://github.com/amritghimire/plantool"
-  version "0.1.6"
+  version "0.1.17"
   license "MIT"
 
   on_macos do
     on_arm do
-      url "https://github.com/amritghimire/plantool/releases/download/0.1.6/plantool-darwin-arm64.tar.gz"
-      sha256 "5eaa37e2742fd1dd7fa548a88ff16666e8589ebc92978d954439005c2ea08597"
+      url "https://github.com/amritghimire/plantool/releases/download/0.1.17/plantool-darwin-arm64.tar.gz"
+      sha256 "9f7519f3cdc0644ee80f10c99027b08505262424e503acbe7030519ab6a6ae28"
     end
     on_intel do
-      url "https://github.com/amritghimire/plantool/releases/download/0.1.6/plantool-darwin-x64.tar.gz"
-      sha256 "8572a5fb2d4641db409203609991e5511ce13fdc5302f94315f0d44d1425b798"
+      url "https://github.com/amritghimire/plantool/releases/download/0.1.17/plantool-darwin-x64.tar.gz"
+      sha256 "b6298ed5c0b3ca513e69d87cf096f8958726f611f1d64e968b54e49f0c721162"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/amritghimire/plantool/releases/download/0.1.6/plantool-linux-arm64.tar.gz"
-      sha256 "c5b139e95194bbad24bade2b5ade6b01bd2bb08501941921b3372f30407c6839"
+      url "https://github.com/amritghimire/plantool/releases/download/0.1.17/plantool-linux-arm64.tar.gz"
+      sha256 "95651e4bc14c757b431318e785a6cce2ee876765200788760589296aa54413c5"
     end
     on_intel do
-      url "https://github.com/amritghimire/plantool/releases/download/0.1.6/plantool-linux-x64.tar.gz"
-      sha256 "7f1f154edd94ec463b5a9fb0ccee048d46ba6148195f6f6e8bac76c72734ed8e"
+      url "https://github.com/amritghimire/plantool/releases/download/0.1.17/plantool-linux-x64.tar.gz"
+      sha256 "8b251bcd051bf44c0d0ccdf099cc8d7055b581ff70e1fec2d37343f9558d4de5"
     end
   end
 
